@@ -18,7 +18,8 @@
 Supabase > Authentication > Sign In / Providers > Google: enable it and put the **Web** client ID
 in "Client IDs". If it insists on a client secret, paste it there only, never into the app.
 
-## 4. Add to `local.properties` (not committed to Git)
+## 4. Paste the values into `.env`
+Open `.env` in the project folder (Git ignores it):
 ```
 SUPABASE_URL=https://xxxx.supabase.co
 SUPABASE_KEY=your publishable or anon key

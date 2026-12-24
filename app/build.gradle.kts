@@ -5,9 +5,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Keys come from local.properties, which Git ignores.
-val local = Properties().apply {
-    val f = rootProject.file("local.properties")
+// Keys come from the .env file, which Git ignores.
+val env = Properties().apply {
+    val f = rootProject.file(".env")
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
@@ -22,7 +22,7 @@ android {
         versionCode = 1
         versionName = "0.2"
         listOf("SUPABASE_URL", "SUPABASE_KEY", "GOOGLE_WEB_CLIENT_ID").forEach {
-            buildConfigField("String", it, "\"${local.getProperty(it, "").trim()}\"")
+            buildConfigField("String", it, "\"${env.getProperty(it, "").trim().trim('"')}\"")
         }
     }
     // Lint is a large extra download and is not needed to run the app on your own phone.
