@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Store.init(applicationContext)
         Cloud.init(applicationContext)
+        OfflineMap.init(application)
         setContent { GymTheme { App() } }
     }
 

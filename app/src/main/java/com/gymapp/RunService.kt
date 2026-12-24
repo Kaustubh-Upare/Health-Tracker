@@ -8,16 +8,17 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.location.Location
-import android.location.LocationListener
-import android.location.LocationManager
-import android.os.Bundle
 import android.os.IBinder
+import android.os.Looper
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
 
 const val MAX_ACCURACY = 30f // metres; worse fixes are ignored
 private const val MAX_SPEED = 12f // m/s; faster than this is a GPS jump, not running
@@ -66,8 +67,11 @@ object Tracker {
 }
 
 /** Foreground service so GPS keeps recording with the screen off. */
-class RunService : Service(), LocationListener {
-    private val locations by lazy { getSystemService(LocationManager::class.java) }
+class RunService : Service() {
+    private val client by lazy { LocationServices.getFusedLocationProviderClient(this) }
+    private val callback = object : LocationCallback() {
+        override fun onLocationResult(result: LocationResult) = result.locations.forEach(::record)
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -81,7 +85,8 @@ class RunService : Service(), LocationListener {
             Notification.Builder(this, "run").setSmallIcon(R.drawable.ic_app)
                 .setContentTitle("Recording your run").setContentIntent(open).setOngoing(true).build(),
         )
-        locations.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this)
+        client.removeLocationUpdates(callback) // never register twice
+        client.requestLocationUpdates(locationRequest(), callback, Looper.getMainLooper())
         return START_NOT_STICKY
     }
 
@@ -89,10 +94,11 @@ class RunService : Service(), LocationListener {
      * Distance is the sum of small steps along the path, so laps and circles count in full
      * even when you end where you started.
      */
-    override fun onLocationChanged(location: Location) {
+    private fun record(location: Location) {
         Tracker.accuracy = location.accuracy
         if (Tracker.paused || location.accuracy > MAX_ACCURACY) return
         val previous = Tracker.last
+        if (previous == null && location.accuracy > 20f) return // start from a good point
         if (previous != null) {
             val step = previous.distanceTo(location)
             val elapsed = (location.elapsedRealtimeNanos - previous.elapsedRealtimeNanos) / 1e9f
@@ -106,14 +112,8 @@ class RunService : Service(), LocationListener {
         Tracker.last = location
     }
 
-    override fun onProviderEnabled(provider: String) {}
-    override fun onProviderDisabled(provider: String) {}
-
-    @Deprecated("Required on Android 10 and older")
-    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
-
     override fun onDestroy() {
-        locations.removeUpdates(this)
+        client.removeLocationUpdates(callback)
         super.onDestroy()
     }
 }

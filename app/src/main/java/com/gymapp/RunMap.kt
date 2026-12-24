@@ -1,14 +1,9 @@
 package com.gymapp
 
-import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.drawable.GradientDrawable
-import android.location.Location
-import android.location.LocationListener
-import android.location.LocationManager
-import android.os.Bundle
 import android.view.MotionEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -24,52 +19,82 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import org.osmdroid.config.Configuration
+import org.osmdroid.mapsforge.MapsForgeTileProvider
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.tileprovider.util.SimpleRegisterReceiver
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Polygon
 import org.osmdroid.views.overlay.Polyline
 import org.osmdroid.views.overlay.TilesOverlay
 import java.io.File
 
-@SuppressLint("MissingPermission")
-private fun lastKnown(context: Context): GeoPoint? {
-    if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return null
-    val manager = context.getSystemService(LocationManager::class.java)
-    return manager.getProviders(true).mapNotNull { manager.getLastKnownLocation(it) }
-        .maxByOrNull { it.time }?.let { GeoPoint(it.latitude, it.longitude) }
+/** A dark map that uses the downloaded region when there is one. */
+fun newMapView(context: Context): MapView {
+    Configuration.getInstance().apply {
+        userAgentValue = context.packageName
+        osmdroidBasePath = File(context.cacheDir, "osmdroid")
+        osmdroidTileCache = File(context.cacheDir, "osmdroid/tiles")
+    }
+    return MapView(context).apply {
+        val source = OfflineMap.tileSource()
+        if (source != null) tileProvider = MapsForgeTileProvider(SimpleRegisterReceiver(context), source, null)
+        else setTileSource(TileSourceFactory.MAPNIK)
+        isTilesScaledToDpi = true
+        setMultiTouchControls(true)
+        zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
+        overlayManager.tilesOverlay.setColorFilter(TilesOverlay.INVERT_COLORS)
+        controller.setZoom(17.0)
+    }
 }
 
-/** One position for the map before a run starts. Stops listening after the first answer. */
-@SuppressLint("MissingPermission")
+private val places = listOf(
+    Triple("Nagpur", GeoPoint(21.146, 79.088), 12.0),
+    Triple("Wardha", GeoPoint(20.745, 78.602), 12.0),
+    Triple("Yavatmal", GeoPoint(20.389, 78.120), 12.0),
+    Triple("All", GeoPoint(19.5, 76.8), 7.0),
+)
+
+/** Full screen map for looking around. Zoom in to see talukas and villages. */
 @Composable
-private fun currentPosition(wanted: Boolean): GeoPoint? {
-    val context = LocalContext.current
-    var here by remember { mutableStateOf<GeoPoint?>(null) }
-    DisposableEffect(wanted) {
-        val manager = context.getSystemService(LocationManager::class.java)
-        val listener = object : LocationListener {
-            override fun onLocationChanged(location: Location) {
-                here = GeoPoint(location.latitude, location.longitude)
-                manager.removeUpdates(this)
-            }
-            override fun onProviderEnabled(provider: String) {}
-            override fun onProviderDisabled(provider: String) {}
-            @Deprecated("Required on Android 10 and older")
-            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
-        }
-        if (wanted) {
-            here = lastKnown(context)
-            listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
-                .filter { it in manager.allProviders }
-                .forEach { manager.requestLocationUpdates(it, 0L, 0f, listener) }
-        }
-        onDispose { manager.removeUpdates(listener) }
+fun ExploreMap(close: () -> Unit) {
+    var map by remember { mutableStateOf<MapView?>(null) }
+    DisposableEffect(Unit) {
+        onDispose { map?.onPause(); map?.onDetach() }
     }
-    return here
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(Bg).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                places.forEach { (name, at, zoom) ->
+                    Text(
+                        name,
+                        Modifier.bounceClick { map?.controller?.setZoom(zoom); map?.controller?.setCenter(at) }
+                            .clip(RoundedCornerShape(50)).background(CardHigh).padding(horizontal = 14.dp, vertical = 10.dp),
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+            AndroidView(
+                modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(),
+                factory = { context ->
+                    newMapView(context).apply {
+                        controller.setZoom(places[0].third)
+                        controller.setCenter(places[0].second)
+                        onResume()
+                        map = this
+                    }
+                },
+            )
+            Text("© OpenStreetMap contributors", color = Muted, fontSize = 10.sp)
+            PillButton("Close", Modifier.fillMaxWidth(), filled = false, onClick = close)
+        }
+    }
 }
 
 private fun MapView.dot(at: GeoPoint, fill: Int, label: String) = Marker(this).apply {
@@ -86,85 +111,111 @@ private fun MapView.dot(at: GeoPoint, fill: Int, label: String) = Marker(this).a
 }
 
 /**
- * OpenStreetMap with the route on it: free, no API key. Map pictures need internet, the route does not.
+ * OpenStreetMap with the route on it. Uses the downloaded region if there is one, else online pictures.
  * live follows the runner until the map is dragged; otherwise the whole route is fitted on screen.
  */
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 fun RunMap(points: List<Point>, live: Boolean, modifier: Modifier = Modifier, allowed: Boolean = true) {
-    val here = currentPosition(live && allowed && points.isEmpty())
+    val context = LocalContext.current
     var follow by remember { mutableStateOf(true) }
-    var map by remember { mutableStateOf<MapView?>(null) }
-    DisposableEffect(Unit) {
-        onDispose { map?.onPause(); map?.onDetach() }
-    }
+    val position = livePosition(live && allowed && points.isEmpty())
+    val here = position.location?.let { GeoPoint(it.latitude, it.longitude) }
+    val offline = OfflineMap.file
+
     Box(modifier.clip(RoundedCornerShape(28.dp)).clipToBounds()) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize().clipToBounds(),
-            factory = { context ->
-                Configuration.getInstance().apply {
-                    userAgentValue = context.packageName
-                    osmdroidBasePath = File(context.cacheDir, "osmdroid")
-                    osmdroidTileCache = File(context.cacheDir, "osmdroid/tiles")
-                }
-                MapView(context).apply {
-                    setTileSource(TileSourceFactory.MAPNIK)
-                    setMultiTouchControls(true)
-                    zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
-                    overlayManager.tilesOverlay.setColorFilter(TilesOverlay.INVERT_COLORS)
-                    controller.setZoom(17.5)
-                    lastKnown(context)?.let { controller.setCenter(it) }
-                    // Keep the scrolling page from stealing drags and pinches.
-                    setOnTouchListener { view, event ->
-                        view.parent.requestDisallowInterceptTouchEvent(true)
-                        if (event.actionMasked == MotionEvent.ACTION_MOVE) follow = false
-                        false
+        key(offline?.path) { // a new map view when the downloaded map changes
+            var map by remember { mutableStateOf<MapView?>(null) }
+            DisposableEffect(Unit) {
+                onDispose { map?.onPause(); map?.onDetach() }
+            }
+            AndroidView(
+                modifier = Modifier.fillMaxSize().clipToBounds(),
+                factory = { context ->
+                    newMapView(context).apply {
+                        // Keep the scrolling page from stealing drags and pinches.
+                        setOnTouchListener { view, event ->
+                            view.parent.requestDisallowInterceptTouchEvent(true)
+                            if (event.actionMasked == MotionEvent.ACTION_MOVE) follow = false
+                            false
+                        }
+                        onResume()
+                        map = this
                     }
-                    onResume()
-                    map = this
-                }
-            },
-            update = { view ->
-                view.overlays.clear()
-                val segments = mutableListOf<MutableList<GeoPoint>>()
-                points.forEach {
-                    if (it.newSegment || segments.isEmpty()) segments.add(mutableListOf())
-                    segments.last().add(GeoPoint(it.lat, it.lon))
-                }
-                segments.forEach { segment ->
-                    view.overlays.add(Polyline(view).apply {
-                        setPoints(segment)
-                        outlinePaint.color = Violet.toArgb()
-                        outlinePaint.strokeWidth = 6 * view.resources.displayMetrics.density
-                        outlinePaint.strokeCap = android.graphics.Paint.Cap.ROUND
-                    })
-                }
-                if (points.isNotEmpty()) {
-                    val all = segments.flatten()
-                    view.overlays.add(view.dot(all.first(), Lime.toArgb(), "Start"))
-                    view.overlays.add(view.dot(all.last(), Violet.toArgb(), if (live) "You" else "Finish"))
-                    if (live && follow) view.controller.animateTo(all.last())
-                    if (!live) view.post {
-                        if (all.size > 1) view.zoomToBoundingBox(BoundingBox.fromGeoPoints(all).increaseByScale(1.4f), false)
-                        else view.controller.setCenter(all.first())
+                },
+                update = { view ->
+                    val density = view.resources.displayMetrics.density
+                    view.overlays.clear()
+                    val segments = mutableListOf<MutableList<GeoPoint>>()
+                    points.forEach {
+                        if (it.newSegment || segments.isEmpty()) segments.add(mutableListOf())
+                        segments.last().add(GeoPoint(it.lat, it.lon))
                     }
-                }
-                if (points.isEmpty() && here != null) {
-                    view.overlays.add(view.dot(here, Violet.toArgb(), "You"))
-                    if (follow) { view.controller.setZoom(17.5); view.controller.setCenter(here) }
-                }
-                view.invalidate()
-            },
-        )
-        // Without a position the map would show an empty patch of ocean.
-        if (live && points.isEmpty() && here == null) Box(Modifier.fillMaxSize().background(Card), Alignment.Center) {
-            Text(if (allowed) "Finding you… keep location on" else "Allow location to see the map", color = Muted)
+                    segments.forEach { segment ->
+                        view.overlays.add(Polyline(view).apply {
+                            setPoints(segment)
+                            outlinePaint.color = Violet.toArgb()
+                            outlinePaint.strokeWidth = 6 * density
+                            outlinePaint.strokeCap = android.graphics.Paint.Cap.ROUND
+                        })
+                    }
+                    if (points.isNotEmpty()) {
+                        val all = segments.flatten()
+                        view.overlays.add(view.dot(all.first(), Lime.toArgb(), "Start"))
+                        view.overlays.add(view.dot(all.last(), Violet.toArgb(), if (live) "You" else "Finish"))
+                        if (live && follow) view.controller.animateTo(all.last())
+                        if (!live) view.post {
+                            if (all.size > 1) view.zoomToBoundingBox(BoundingBox.fromGeoPoints(all).increaseByScale(1.4f), false)
+                            else view.controller.setCenter(all.first())
+                        }
+                    } else if (here != null) {
+                        // The circle shows how sure the phone is: the real position is inside it.
+                        view.overlays.add(Polygon(view).apply {
+                            setPoints(Polygon.pointsAsCircle(here, position.location.accuracy.toDouble()))
+                            fillPaint.color = Violet.copy(alpha = 0.18f).toArgb()
+                            outlinePaint.color = Violet.toArgb()
+                            outlinePaint.strokeWidth = density
+                        })
+                        view.overlays.add(view.dot(here, Violet.toArgb(), "You"))
+                        if (follow) view.controller.setCenter(here)
+                    }
+                    view.invalidate()
+                },
+            )
         }
+
+        // Without a position the map would show an empty patch of ocean.
+        if (live && points.isEmpty() && here == null) Box(
+            Modifier.fillMaxSize().background(Card)
+                .then(if (position.off) Modifier.bounceClick { (context as? Activity)?.let(::turnOnLocation) } else Modifier),
+            Alignment.Center,
+        ) {
+            Text(
+                when {
+                    !allowed -> "Allow location to see the map"
+                    position.off -> "Location is off · tap to turn on"
+                    else -> "Finding you…"
+                },
+                color = if (position.off) Lime else Muted,
+            )
+        }
+        val chip = Modifier.clip(RoundedCornerShape(50)).background(Card).padding(horizontal = 12.dp, vertical = 8.dp)
+        if (live && points.isEmpty() && position.location != null) Text(
+            "Accurate to ±${position.location.accuracy.toInt()} m",
+            Modifier.align(Alignment.TopStart).padding(12.dp).then(chip), fontSize = 12.sp,
+        )
         if (live && !follow) Text(
             "◎ Recenter",
-            Modifier.align(Alignment.TopEnd).padding(12.dp).bounceClick { follow = true }
-                .clip(RoundedCornerShape(50)).background(Card).padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.align(Alignment.TopEnd).padding(12.dp).bounceClick { follow = true }.then(chip),
             color = Lime, fontSize = 12.sp,
+        )
+        val bounds = OfflineMap.tileSource()?.boundsOsmdroid
+        val spot = here ?: points.lastOrNull()?.let { GeoPoint(it.lat, it.lon) }
+        if (bounds != null && spot != null &&
+            (spot.latitude !in bounds.latSouth..bounds.latNorth || spot.longitude !in bounds.lonWest..bounds.lonEast)
+        ) Text(
+            "You are outside the downloaded region",
+            Modifier.align(Alignment.Center).then(chip), color = Lime, fontSize = 12.sp,
         )
         Text(
             "© OpenStreetMap contributors",

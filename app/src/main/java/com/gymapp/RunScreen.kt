@@ -1,11 +1,11 @@
 package com.gymapp
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.LocationManager
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,8 +48,8 @@ private fun time(millis: Long) =
 
 private fun start(context: Context) {
     if (!context.getSystemService(LocationManager::class.java).isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-        Toast.makeText(context, "Turn on location first", Toast.LENGTH_SHORT).show()
-        context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+        Toast.makeText(context, "Turn on location, then press START", Toast.LENGTH_SHORT).show()
+        (context as? Activity)?.let(::turnOnLocation)
         return
     }
     Tracker.start()
@@ -100,7 +100,7 @@ fun RunScreen() {
                 else -> "● Recording · GPS ±${accuracy.toInt()} m"
             }
         )
-        RunMap(Tracker.route.toList(), live = true, Modifier.fillMaxWidth().height(300.dp), allowed || Tracker.active)
+        RunMap(if (Tracker.active) Tracker.route.toList() else emptyList(), live = true, Modifier.fillMaxWidth().height(300.dp), allowed || Tracker.active)
         Column {
             Label("Distance")
             Text(distance(Tracker.meters), fontSize = 64.sp, fontWeight = FontWeight.Black, color = Lime)
@@ -122,6 +122,7 @@ fun RunScreen() {
             }
             PillButton("♫", filled = false) { openMusic(context) }
         }
+        if (!Tracker.active) OfflineMapCard()
         Store.data.runs.takeLast(10).reversed().forEach { run ->
             Panel(Modifier.bounceClick { opened = run }) {
                 Text(distance(run.meters), fontSize = 20.sp, fontWeight = FontWeight.Bold)
