@@ -19,7 +19,9 @@ import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
 import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Restaurant
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -43,7 +45,18 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.init(applicationContext)
+        Cloud.init(applicationContext)
         setContent { GymTheme { App() } }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Cloud.sync()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        Cloud.sync()
     }
 }
 
@@ -56,16 +69,31 @@ fun openMusic(context: Context) {
 }
 
 @Composable
+private fun ConflictDialog() {
+    if (Cloud.conflict == null) return
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text("Which data should we keep?") },
+        text = { Text("There is a cloud backup, and this phone also has data.") },
+        confirmButton = { TextButton({ Cloud.resolve(useCloud = true) }) { Text("Use cloud copy") } },
+        dismissButton = { TextButton({ Cloud.resolve(useCloud = false) }) { Text("Keep this phone") } },
+    )
+}
+
+@Composable
 fun App() {
+    ConflictDialog()
     var tab by rememberSaveable { mutableStateOf(Tab.Home) }
     val holder = rememberSaveableStateHolder()
+    var profile by rememberSaveable { mutableStateOf(false) }
     BackHandler(tab != Tab.Home) { tab = Tab.Home }
+    BackHandler(profile) { profile = false }
     Surface(Modifier.fillMaxSize(), color = Bg) {
         Column(Modifier.fillMaxSize().systemBarsPadding()) {
             Crossfade(tab, Modifier.weight(1f), animationSpec = tween(180), label = "tab") { t ->
                 holder.SaveableStateProvider(t.name) {
                     when (t) {
-                        Tab.Home -> HomeScreen { tab = it }
+                        Tab.Home -> if (profile) ProfileScreen { profile = false } else HomeScreen({ tab = it }) { profile = true }
                         Tab.Gym -> GymScreen()
                         Tab.Run -> RunScreen()
                         Tab.Diet -> DietScreen()
@@ -80,7 +108,7 @@ fun App() {
                 Tab.entries.forEach { t ->
                     val on = t == tab
                     Column(
-                        Modifier.weight(1f).bounceClick { tab = t }.padding(vertical = 6.dp),
+                        Modifier.weight(1f).bounceClick { tab = t; profile = false }.padding(vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Icon(t.icon, t.label, tint = if (on) Lime else Muted)

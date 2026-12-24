@@ -16,6 +16,8 @@ data class Meal(val id: Long, val date: String, val name: String, val kcal: Int,
 data class Run(val date: String, val meters: Float, val seconds: Long)
 data class Goals(val kcal: Int = 2200, val protein: Int = 120, val water: Int = 8, val weekKm: Int = 20)
 
+data class Profile(val name: String = "", val heightCm: String = "", val weightKg: String = "", val goal: String = "")
+
 data class AppData(
     val habits: List<String> = listOf("Sleep 7+ hours", "Stretch 10 minutes", "No junk food"),
     val done: Map<String, Set<String>> = emptyMap(),
@@ -25,6 +27,7 @@ data class AppData(
     val runs: List<Run> = emptyList(),
     val goals: Goals = Goals(),
     val music: String = "https://music.youtube.com",
+    val profile: Profile = Profile(),
 )
 
 fun today(): String = LocalDate.now().toString()
@@ -35,6 +38,9 @@ object Store {
         private set
     private var file: AtomicFile? = null
     private val io = Executors.newSingleThreadExecutor()
+    var loadFailed = false
+        private set
+    var onChanged: () -> Unit = {}
 
     fun init(context: Context) {
         if (file != null) return
@@ -43,12 +49,35 @@ object Store {
         if (f.baseFile.exists()) {
             runCatching { data = fromJson(JSONObject(String(f.readFully()))) }
                 // Keep a copy of an unreadable file so the next save does not destroy it.
-                .onFailure { f.baseFile.copyTo(File(context.filesDir, "data.bad.json"), overwrite = true) }
+                .onFailure {
+                    loadFailed = true
+                    f.baseFile.copyTo(File(context.filesDir, "data.bad.json"), overwrite = true)
+                }
         }
     }
 
     fun update(change: (AppData) -> AppData) {
         data = change(data)
+        save()
+        onChanged()
+    }
+
+    fun export(): String = toJson(data).toString()
+
+    /** Replaces everything with a backup. Returns false and changes nothing if it cannot be read. */
+    fun import(text: String): Boolean {
+        val restored = runCatching { fromJson(JSONObject(text)) }.getOrNull() ?: return false
+        file?.baseFile?.takeIf { it.exists() }?.let { it.copyTo(File(it.parentFile, "data.before-restore.json"), overwrite = true) }
+        update { restored }
+        return true
+    }
+
+    fun isEmpty() = data.run {
+        profile == Profile() && sets.isEmpty() && meals.isEmpty() && runs.isEmpty() &&
+            done.values.all { it.isEmpty() } && water.values.all { it == 0 }
+    }
+
+    private fun save() {
         val snapshot = data
         val f = file ?: return
         io.execute {
@@ -80,6 +109,7 @@ object Store {
         .put("runs", list(d.runs) { JSONObject().put("d", it.date).put("m", it.meters.toDouble()).put("s", it.seconds) })
         .put("goals", JSONObject().put("k", d.goals.kcal).put("p", d.goals.protein).put("w", d.goals.water).put("km", d.goals.weekKm))
         .put("music", d.music)
+        .put("profile", JSONObject().put("n", d.profile.name).put("h", d.profile.heightCm).put("w", d.profile.weightKg).put("g", d.profile.goal))
 
     private fun fromJson(o: JSONObject): AppData {
         val done = o.getJSONObject("done")
@@ -94,6 +124,8 @@ object Store {
             runs = o.items("runs") { Run(it.getString("d"), it.getDouble("m").toFloat(), it.getLong("s")) },
             goals = Goals(g.getInt("k"), g.getInt("p"), g.getInt("w"), g.getInt("km")),
             music = o.getString("music"),
+            // Data saved by the first version has no profile.
+            profile = o.optJSONObject("profile")?.let { Profile(it.optString("n"), it.optString("h"), it.optString("w"), it.optString("g")) } ?: Profile(),
         )
     }
 }

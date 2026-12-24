@@ -32,7 +32,7 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
 @Composable
-fun HomeScreen(go: (Tab) -> Unit) {
+fun HomeScreen(go: (Tab) -> Unit, openProfile: () -> Unit) {
     val context = LocalContext.current
     val d = Store.data
     val day = today()
@@ -55,8 +55,16 @@ fun HomeScreen(go: (Tab) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            Label(LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE · MMM d")))
-            Title("$greeting 🔥")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Label(LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE · MMM d")))
+                    Title(if (d.profile.name.isEmpty()) "$greeting 🔥" else "$greeting,\n${d.profile.name}")
+                }
+                Box(
+                    Modifier.size(52.dp).bounceClick(openProfile).clip(CircleShape).background(Accent),
+                    contentAlignment = Alignment.Center,
+                ) { Text(d.profile.name.take(1).uppercase().ifEmpty { "☺" }, color = Bg, fontSize = 22.sp, fontWeight = FontWeight.Black) }
+            }
         }
         item {
             Panel {
