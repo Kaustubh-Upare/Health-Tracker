@@ -1,0 +1,99 @@
+package com.gymapp
+
+import android.content.Context
+import android.util.AtomicFile
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.time.LocalDate
+import java.util.concurrent.Executors
+
+data class SetLog(val date: String, val exercise: String, val kg: Float, val reps: Int)
+data class Meal(val id: Long, val date: String, val name: String, val kcal: Int, val protein: Int)
+data class Run(val date: String, val meters: Float, val seconds: Long)
+data class Goals(val kcal: Int = 2200, val protein: Int = 120, val water: Int = 8, val weekKm: Int = 20)
+
+data class AppData(
+    val habits: List<String> = listOf("Sleep 7+ hours", "Stretch 10 minutes", "No junk food"),
+    val done: Map<String, Set<String>> = emptyMap(),
+    val water: Map<String, Int> = emptyMap(),
+    val sets: List<SetLog> = emptyList(),
+    val meals: List<Meal> = emptyList(),
+    val runs: List<Run> = emptyList(),
+    val goals: Goals = Goals(),
+    val music: String = "https://music.youtube.com",
+)
+
+fun today(): String = LocalDate.now().toString()
+
+/** All app data lives in one JSON file on the phone. Writes happen off the main thread. */
+object Store {
+    var data by mutableStateOf(AppData())
+        private set
+    private var file: AtomicFile? = null
+    private val io = Executors.newSingleThreadExecutor()
+
+    fun init(context: Context) {
+        if (file != null) return
+        val f = AtomicFile(File(context.filesDir, "data.json"))
+        file = f
+        if (f.baseFile.exists()) {
+            runCatching { data = fromJson(JSONObject(String(f.readFully()))) }
+                // Keep a copy of an unreadable file so the next save does not destroy it.
+                .onFailure { f.baseFile.copyTo(File(context.filesDir, "data.bad.json"), overwrite = true) }
+        }
+    }
+
+    fun update(change: (AppData) -> AppData) {
+        data = change(data)
+        val snapshot = data
+        val f = file ?: return
+        io.execute {
+            val out = f.startWrite()
+            try {
+                out.write(toJson(snapshot).toString().toByteArray())
+                f.finishWrite(out)
+            } catch (e: Exception) {
+                f.failWrite(out)
+            }
+        }
+    }
+
+    private fun <T> list(items: List<T>, map: (T) -> JSONObject) = JSONArray(items.map(map))
+
+    private fun <T> JSONObject.items(key: String, map: (JSONObject) -> T): List<T> {
+        val a = optJSONArray(key) ?: return emptyList()
+        return List(a.length()) { map(a.getJSONObject(it)) }
+    }
+
+    private fun JSONArray.strings() = List(length()) { getString(it) }
+
+    private fun toJson(d: AppData) = JSONObject()
+        .put("habits", JSONArray(d.habits))
+        .put("done", JSONObject().also { o -> d.done.forEach { (k, v) -> o.put(k, JSONArray(v.toList())) } })
+        .put("water", JSONObject().also { o -> d.water.forEach { (k, v) -> o.put(k, v) } })
+        .put("sets", list(d.sets) { JSONObject().put("d", it.date).put("e", it.exercise).put("kg", it.kg.toDouble()).put("r", it.reps) })
+        .put("meals", list(d.meals) { JSONObject().put("id", it.id).put("d", it.date).put("n", it.name).put("k", it.kcal).put("p", it.protein) })
+        .put("runs", list(d.runs) { JSONObject().put("d", it.date).put("m", it.meters.toDouble()).put("s", it.seconds) })
+        .put("goals", JSONObject().put("k", d.goals.kcal).put("p", d.goals.protein).put("w", d.goals.water).put("km", d.goals.weekKm))
+        .put("music", d.music)
+
+    private fun fromJson(o: JSONObject): AppData {
+        val done = o.getJSONObject("done")
+        val water = o.getJSONObject("water")
+        val g = o.getJSONObject("goals")
+        return AppData(
+            habits = o.getJSONArray("habits").strings(),
+            done = done.keys().asSequence().associateWith { done.getJSONArray(it).strings().toSet() },
+            water = water.keys().asSequence().associateWith { water.getInt(it) },
+            sets = o.items("sets") { SetLog(it.getString("d"), it.getString("e"), it.getDouble("kg").toFloat(), it.getInt("r")) },
+            meals = o.items("meals") { Meal(it.getLong("id"), it.getString("d"), it.getString("n"), it.getInt("k"), it.getInt("p")) },
+            runs = o.items("runs") { Run(it.getString("d"), it.getDouble("m").toFloat(), it.getLong("s")) },
+            goals = Goals(g.getInt("k"), g.getInt("p"), g.getInt("w"), g.getInt("km")),
+            music = o.getString("music"),
+        )
+    }
+}
