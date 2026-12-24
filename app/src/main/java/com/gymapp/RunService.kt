@@ -19,7 +19,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-data class Point(val lat: Double, val lon: Double, val newSegment: Boolean)
+const val MAX_ACCURACY = 30f // metres; worse fixes are ignored
+private const val MAX_SPEED = 12f // m/s; faster than this is a GPS jump, not running
 
 /** Live state of the current run, shared by the service and the screen. */
 object Tracker {
@@ -33,10 +34,17 @@ object Tracker {
     var last: Location? = null
     private var banked = 0L
     private var since = 0L
+    private var startedAt = 0L // wall clock, for display
+    private var startedElapsed = 0L
+    private var day = ""
 
     fun millis() = banked + if (active && !paused) SystemClock.elapsedRealtime() - since else 0L
 
+    private fun totalMillis() = if (active) SystemClock.elapsedRealtime() - startedElapsed else 0L
+    fun pausedMillis() = if (active) totalMillis() - millis() else 0L
+
     fun start() {
+        startedAt = System.currentTimeMillis(); startedElapsed = SystemClock.elapsedRealtime(); day = today()
         meters = 0f; accuracy = null; route.clear(); last = null; banked = 0L
         since = SystemClock.elapsedRealtime(); paused = false; active = true
     }
@@ -47,10 +55,13 @@ object Tracker {
         last = null // do not count distance moved while paused
     }
 
-    fun finish() {
-        val seconds = millis() / 1000
-        if (meters >= 50f) Store.update { it.copy(runs = it.runs + Run(today(), meters, seconds)) }
+    /** Saves and returns the run, or null if nothing worth saving happened. */
+    fun finish(): Run? {
+        val run = Run(day, meters, millis() / 1000, startedAt, totalMillis() / 1000, Route.encode(route))
         active = false
+        if (run.meters < 10f && run.seconds < 60) return null
+        Store.update { it.copy(runs = it.runs + run) }
+        return run
     }
 }
 
@@ -74,13 +85,21 @@ class RunService : Service(), LocationListener {
         return START_NOT_STICKY
     }
 
+    /**
+     * Distance is the sum of small steps along the path, so laps and circles count in full
+     * even when you end where you started.
+     */
     override fun onLocationChanged(location: Location) {
         Tracker.accuracy = location.accuracy
-        if (Tracker.paused || location.accuracy > 25f) return
+        if (Tracker.paused || location.accuracy > MAX_ACCURACY) return
         val previous = Tracker.last
         if (previous != null) {
             val step = previous.distanceTo(location)
-            if (step < 4f) return // GPS jitter while standing still
+            val elapsed = (location.elapsedRealtimeNanos - previous.elapsedRealtimeNanos) / 1e9f
+            if (elapsed <= 0f || step / elapsed > MAX_SPEED) return
+            // While moving, take short steps to follow curves. While still, ignore GPS drift.
+            val moving = location.hasSpeed() && location.speed > 0.7f
+            if (step < if (moving) 3f else maxOf(8f, location.accuracy)) return
             Tracker.meters += step
         }
         Tracker.route.add(Point(location.latitude, location.longitude, previous == null))

@@ -13,7 +13,11 @@ import java.util.concurrent.Executors
 
 data class SetLog(val date: String, val exercise: String, val kg: Float, val reps: Int)
 data class Meal(val id: Long, val date: String, val name: String, val kcal: Int, val protein: Int)
-data class Run(val date: String, val meters: Float, val seconds: Long)
+/** seconds is running time without pauses; total includes them. */
+data class Run(
+    val date: String, val meters: Float, val seconds: Long,
+    val start: Long = 0, val total: Long = seconds, val route: String = "", val note: String = "",
+)
 data class Goals(val kcal: Int = 2200, val protein: Int = 120, val water: Int = 8, val weekKm: Int = 20)
 
 data class Profile(val name: String = "", val heightCm: String = "", val weightKg: String = "", val goal: String = "")
@@ -28,6 +32,10 @@ data class AppData(
     val goals: Goals = Goals(),
     val music: String = "https://music.youtube.com",
     val profile: Profile = Profile(),
+    /** Date to position in splitDays. */
+    val split: Map<String, Int> = emptyMap(),
+    /** Dates with a morning run ticked by hand. */
+    val ran: Set<String> = emptySet(),
 )
 
 fun today(): String = LocalDate.now().toString()
@@ -74,7 +82,7 @@ object Store {
 
     fun isEmpty() = data.run {
         profile == Profile() && sets.isEmpty() && meals.isEmpty() && runs.isEmpty() &&
-            done.values.all { it.isEmpty() } && water.values.all { it == 0 }
+            split.isEmpty() && ran.isEmpty() && done.values.all { it.isEmpty() } && water.values.all { it == 0 }
     }
 
     private fun save() {
@@ -106,9 +114,11 @@ object Store {
         .put("water", JSONObject().also { o -> d.water.forEach { (k, v) -> o.put(k, v) } })
         .put("sets", list(d.sets) { JSONObject().put("d", it.date).put("e", it.exercise).put("kg", it.kg.toDouble()).put("r", it.reps) })
         .put("meals", list(d.meals) { JSONObject().put("id", it.id).put("d", it.date).put("n", it.name).put("k", it.kcal).put("p", it.protein) })
-        .put("runs", list(d.runs) { JSONObject().put("d", it.date).put("m", it.meters.toDouble()).put("s", it.seconds) })
+        .put("runs", list(d.runs) { JSONObject().put("d", it.date).put("m", it.meters.toDouble()).put("s", it.seconds).put("at", it.start).put("t", it.total).put("r", it.route).put("n", it.note) })
         .put("goals", JSONObject().put("k", d.goals.kcal).put("p", d.goals.protein).put("w", d.goals.water).put("km", d.goals.weekKm))
         .put("music", d.music)
+        .put("ran", JSONArray(d.ran.toList()))
+        .put("split", JSONObject().also { o -> d.split.forEach { (k, v) -> o.put(k, v) } })
         .put("profile", JSONObject().put("n", d.profile.name).put("h", d.profile.heightCm).put("w", d.profile.weightKg).put("g", d.profile.goal))
 
     private fun fromJson(o: JSONObject): AppData {
@@ -121,9 +131,14 @@ object Store {
             water = water.keys().asSequence().associateWith { water.getInt(it) },
             sets = o.items("sets") { SetLog(it.getString("d"), it.getString("e"), it.getDouble("kg").toFloat(), it.getInt("r")) },
             meals = o.items("meals") { Meal(it.getLong("id"), it.getString("d"), it.getString("n"), it.getInt("k"), it.getInt("p")) },
-            runs = o.items("runs") { Run(it.getString("d"), it.getDouble("m").toFloat(), it.getLong("s")) },
+            runs = o.items("runs") { Run(
+                it.getString("d"), it.getDouble("m").toFloat(), it.getLong("s"),
+                it.optLong("at"), it.optLong("t", it.getLong("s")), it.optString("r"), it.optString("n"),
+            ) },
             goals = Goals(g.getInt("k"), g.getInt("p"), g.getInt("w"), g.getInt("km")),
             music = o.getString("music"),
+            ran = o.optJSONArray("ran")?.strings()?.toSet().orEmpty(),
+            split = o.optJSONObject("split")?.let { s -> s.keys().asSequence().associateWith { s.getInt(it) } }.orEmpty(),
             // Data saved by the first version has no profile.
             profile = o.optJSONObject("profile")?.let { Profile(it.optString("n"), it.optString("h"), it.optString("w"), it.optString("g")) } ?: Profile(),
         )

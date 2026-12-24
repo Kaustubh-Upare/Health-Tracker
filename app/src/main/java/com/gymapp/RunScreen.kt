@@ -9,29 +9,29 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import kotlin.math.cos
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 private fun clock(seconds: Long) =
     if (seconds >= 3600) "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
@@ -39,6 +39,12 @@ private fun clock(seconds: Long) =
 
 private fun pace(meters: Float, seconds: Long) =
     if (meters < 50f) "--:--" else clock((seconds * 1000 / meters).toLong())
+
+private fun distance(meters: Float) =
+    if (meters < 1000f) "${meters.toInt()} m" else "%.2f km".format(meters / 1000)
+
+private fun time(millis: Long) =
+    Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("h:mm a"))
 
 private fun start(context: Context) {
     if (!context.getSystemService(LocationManager::class.java).isProviderEnabled(LocationManager.GPS_PROVIDER)) {
@@ -58,12 +64,22 @@ fun RunScreen() {
         if (granted[Manifest.permission.ACCESS_FINE_LOCATION] == true) start(context)
         else Toast.makeText(context, "Precise location is needed to track a run", Toast.LENGTH_LONG).show()
     }
+    fun hasLocation() = context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    var allowed by remember { mutableStateOf(hasLocation()) }
+    val askForMap = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { allowed = hasLocation() }
+    LaunchedEffect(Unit) {
+        if (!allowed) askForMap.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+    }
     var seconds by remember { mutableLongStateOf(Tracker.millis() / 1000) }
+    var paused by remember { mutableLongStateOf(Tracker.pausedMillis() / 1000) }
+    var confirmFinish by remember { mutableStateOf(false) }
+    var opened by remember { mutableStateOf<Run?>(null) }
     LaunchedEffect(Tracker.active, Tracker.paused) {
         do {
             seconds = Tracker.millis() / 1000
+            paused = Tracker.pausedMillis() / 1000
             delay(250)
-        } while (Tracker.active && !Tracker.paused)
+        } while (Tracker.active)
     }
     DisposableEffect(Tracker.active) {
         view.keepScreenOn = Tracker.active
@@ -80,18 +96,20 @@ fun RunScreen() {
                 !Tracker.active -> "Run · ready"
                 Tracker.paused -> "Run · paused"
                 accuracy == null -> "Run · searching for GPS"
+                accuracy > MAX_ACCURACY -> "Weak GPS ±${accuracy.toInt()} m · go outdoors"
                 else -> "● Recording · GPS ±${accuracy.toInt()} m"
             }
         )
-        RouteView(Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(28.dp)).background(Card))
+        RunMap(Tracker.route.toList(), live = true, Modifier.fillMaxWidth().height(300.dp), allowed || Tracker.active)
         Column {
-            Label("Duration")
-            Text(clock(seconds), fontSize = 72.sp, fontWeight = FontWeight.Black, color = Lime)
+            Label("Distance")
+            Text(distance(Tracker.meters), fontSize = 64.sp, fontWeight = FontWeight.Black, color = Lime)
         }
         Row(Modifier.fillMaxWidth()) {
-            Stat("Distance · km", "%.2f".format(Tracker.meters / 1000), Modifier.weight(1f))
+            Stat("Time", clock(seconds), Modifier.weight(1f))
             Stat("Pace · /km", pace(Tracker.meters, seconds), Modifier.weight(1f))
         }
+        if (paused > 0) Text("Paused for ${clock(paused)}", color = Muted)
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             if (!Tracker.active) {
                 PillButton("START", Modifier.weight(1f)) {
@@ -100,53 +118,84 @@ fun RunScreen() {
                 }
             } else {
                 PillButton(if (Tracker.paused) "Resume" else "Pause", Modifier.weight(1f)) { Tracker.togglePause() }
-                PillButton("Finish", Modifier.weight(1f), filled = false) {
-                    if (Tracker.meters < 50f) Toast.makeText(context, "Under 50 m, not saved", Toast.LENGTH_SHORT).show()
-                    Tracker.finish()
-                    context.stopService(Intent(context, RunService::class.java))
-                }
+                PillButton("Stop", Modifier.weight(1f), filled = false) { confirmFinish = true }
             }
             PillButton("♫", filled = false) { openMusic(context) }
         }
-        Store.data.runs.takeLast(5).reversed().forEach {
-            Panel {
-                Text("%.2f km".format(it.meters / 1000), fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Text("${it.date}  ·  ${clock(it.seconds)}  ·  ${pace(it.meters, it.seconds)} /km", color = Muted)
+        Store.data.runs.takeLast(10).reversed().forEach { run ->
+            Panel(Modifier.bounceClick { opened = run }) {
+                Text(distance(run.meters), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("${run.date}  ·  ${clock(run.seconds)}  ·  ${pace(run.meters, run.seconds)} /km  ↗", color = Muted)
+                if (run.note.isNotEmpty()) Text("“${run.note}”", fontSize = 13.sp)
             }
         }
     }
+
+    if (confirmFinish) AlertDialog(
+        onDismissRequest = { confirmFinish = false },
+        title = { Text("Stop this run?") },
+        confirmButton = {
+            TextButton({
+                confirmFinish = false
+                val run = Tracker.finish()
+                context.stopService(Intent(context, RunService::class.java))
+                if (run == null) Toast.makeText(context, "Too short to save", Toast.LENGTH_SHORT).show()
+                opened = run
+            }) { Text("Stop and save") }
+        },
+        dismissButton = { TextButton({ confirmFinish = false }) { Text("Keep running") } },
+    )
+
+    opened?.let { RunSummary(it) { opened = null } }
 }
 
-/** Draws the shape of the route. There are no map tiles, so it needs no API key or internet. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RouteView(modifier: Modifier) {
-    Box(modifier, contentAlignment = Alignment.Center) {
-        val route = Tracker.route
-        if (route.size < 2) Text("Your route appears here", color = Muted)
-        Canvas(Modifier.fillMaxSize().padding(24.dp)) {
-            var x = 0f
-            while (x < size.width) { drawLine(CardHigh, Offset(x, 0f), Offset(x, size.height)); x += 40.dp.toPx() }
-            var y = 0f
-            while (y < size.height) { drawLine(CardHigh, Offset(0f, y), Offset(size.width, y)); y += 40.dp.toPx() }
-            if (route.size < 2) return@Canvas
-            val k = cos(Math.toRadians(route[0].lat)) // shrink longitude to match latitude
-            val xs = route.map { ((it.lon - route[0].lon) * k).toFloat() }
-            val ys = route.map { (route[0].lat - it.lat).toFloat() }
-            val w = xs.max() - xs.min()
-            val h = ys.max() - ys.min()
-            // 0.001 degrees is about 100 m: avoids zooming far into a very short route.
-            val scale = minOf(size.width / maxOf(w, 0.001f), size.height / maxOf(h, 0.001f))
-            fun at(i: Int) = Offset(
-                (xs[i] - xs.min() - w / 2) * scale + size.width / 2,
-                (ys[i] - ys.min() - h / 2) * scale + size.height / 2,
-            )
-            val path = Path()
-            route.indices.forEach { i ->
-                val p = at(i)
-                if (route[i].newSegment) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+private fun RunSummary(run: Run, close: () -> Unit) {
+    var note by remember(run) { mutableStateOf(run.note) }
+    var deleting by remember { mutableStateOf(false) }
+    val points = remember(run) { Route.decode(run.route) }
+    fun done() {
+        if (note.trim() != run.note) Store.update { d -> d.copy(runs = d.runs.map { if (it == run) it.copy(note = note.trim()) else it }) }
+        close()
+    }
+    ModalBottomSheet(
+        onDismissRequest = { done() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Card,
+    ) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Label(LocalDate.parse(run.date).format(DateTimeFormatter.ofPattern("EEEE, d MMMM")))
+            Title("${distance(run.meters)} 🎉")
+            if (points.isNotEmpty()) RunMap(points, live = false, Modifier.fillMaxWidth().height(240.dp))
+            Row {
+                Stat("Running time", clock(run.seconds), Modifier.weight(1f))
+                Stat("Pace · /km", pace(run.meters, run.seconds), Modifier.weight(1f))
             }
-            drawPath(path, Accent, style = Stroke(6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-            drawCircle(Lime, 8.dp.toPx(), at(route.lastIndex))
+            // Runs saved by earlier versions have no start time.
+            if (run.start > 0) {
+                Row {
+                    Stat("Total time", clock(run.total), Modifier.weight(1f))
+                    Stat("Paused", clock((run.total - run.seconds).coerceAtLeast(0)), Modifier.weight(1f))
+                }
+                Text("Started ${time(run.start)}  ·  ended ${time(run.start + run.total * 1000)}", color = Muted)
+            }
+            if (run.seconds > 0) Text("Average speed %.1f km/h".format(run.meters / run.seconds * 3.6f))
+            Store.data.profile.weightKg.toFloatOrNull()?.let {
+                Text("About ${(it * run.meters / 1000).toInt()} kcal burned (estimate)", color = Muted)
+            }
+            OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("Note: how did it feel?") })
+            PillButton("Done", Modifier.fillMaxWidth()) { done() }
+            TextButton({ deleting = true }) { Text("Delete this run", color = Muted) }
         }
     }
+    if (deleting) AlertDialog(
+        onDismissRequest = { deleting = false },
+        title = { Text("Delete this run?") },
+        confirmButton = { TextButton({ Store.update { it.copy(runs = it.runs - run) }; close() }) { Text("Delete") } },
+        dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
+    )
 }
