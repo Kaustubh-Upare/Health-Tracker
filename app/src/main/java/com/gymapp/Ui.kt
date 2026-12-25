@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -77,6 +78,16 @@ fun PillButton(text: String, modifier: Modifier = Modifier, filled: Boolean = tr
         .padding(horizontal = 22.dp, vertical = 15.dp),
     contentAlignment = Alignment.Center,
 ) { Text(text, color = if (filled) Bg else Color.White, fontWeight = FontWeight.Bold) }
+
+/** A small rounded choice. */
+@Composable
+fun Pill(text: String, on: Boolean, modifier: Modifier = Modifier, color: Color = Lime, onClick: () -> Unit) = Text(
+    text,
+    modifier.bounceClick(onClick).clip(RoundedCornerShape(50)).background(if (on) color else CardHigh)
+        .padding(horizontal = 16.dp, vertical = 11.dp),
+    color = if (on) Bg else Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+    textAlign = TextAlign.Center, maxLines = 1,
+)
 
 @Composable
 fun Bar(progress: Float) {

@@ -217,7 +217,9 @@ private fun DayDetails(d: AppData, history: History, date: LocalDate) {
     Panel {
         Label(if (date == history.today) "Today" else date.format(DateTimeFormatter.ofPattern("EEEE, d MMMM")))
         if (day.morningRun) Text("🏃 Morning run done", fontSize = 13.sp)
-        day.split?.let { Text(it.name, color = it.color, fontSize = 20.sp, fontWeight = FontWeight.Black) }
+        if (day.workouts.isNotEmpty()) Text(
+            workoutTitle(day.workouts), color = workoutColor(day.workouts), fontSize = 20.sp, fontWeight = FontWeight.Black,
+        )
         Row(verticalAlignment = Alignment.CenterVertically) {
             ScoreRing(day.score(d))
             Spacer(Modifier.width(20.dp))

@@ -92,7 +92,7 @@ private fun DayCell(data: AppData, history: History, date: LocalDate, selected: 
     val pop by animateFloatAsState(if (selected) 1.08f else 1f, spring(dampingRatio = 0.45f, stiffness = 500f), label = "pop")
 
     val stats = history.day(date)
-    val split = stats.split
+    val trained = stats.workouts
 
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
     Box(Modifier.fillMaxWidth().height(40.dp), contentAlignment = Alignment.Center) {
@@ -127,10 +127,10 @@ private fun DayCell(data: AppData, history: History, date: LocalDate, selected: 
             )
         }
     }
-    if (split != null || stats.morningRun) Text(
+    if (trained.isNotEmpty() || stats.morningRun) Text(
         // A dot marks a morning run next to the workout tag.
-        listOfNotNull(if (stats.morningRun) "●" else null, split?.short).joinToString(""),
-        color = split?.color ?: Lime, fontSize = 9.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+        (if (stats.morningRun) "●" else "") + workoutTag(trained),
+        color = if (trained.isEmpty()) Lime else workoutColor(trained), fontSize = 9.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1,
     )
     }
 }

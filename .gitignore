@@ -8,3 +8,6 @@ local.properties
 *.jks
 .idea/
 *.iml
+# food calorie sheet: its source data has no licence, so it is not published
+/food/
+app/src/main/assets/dishes.json

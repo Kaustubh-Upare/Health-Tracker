@@ -30,3 +30,19 @@ Never use the `service_role` / secret key in the app.
 
 ## 5. Install, then tap the round profile button on Home
 `.\gradlew.bat installRelease --console=plain`
+
+---
+
+# Satellite view (optional)
+
+1. Create a free **ArcGIS Location Platform** account: https://location.arcgis.com/sign-up/
+   If it asks for a card, stop: you do not need to pay for this app.
+2. In the dashboard, create **API key** credentials. Give it only the **Basemaps** privilege and the
+   longest expiry offered. Menu names may differ slightly.
+3. Add this line to `.env`:
+```
+ESRI_API_KEY=your key
+```
+4. Install again. On the **Run** tab, tap **Satellite** on the map. Tap **Map** to go back.
+
+Satellite needs internet. When the key expires, make a new one and install again.

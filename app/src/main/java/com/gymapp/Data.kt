@@ -12,7 +12,13 @@ import java.time.LocalDate
 import java.util.concurrent.Executors
 
 data class SetLog(val date: String, val exercise: String, val kg: Float, val reps: Int)
-data class Meal(val id: Long, val date: String, val name: String, val kcal: Int, val protein: Int)
+/** slot is Breakfast, Lunch, Snack or Dinner; empty for meals logged before slots existed. detail says how much. */
+data class Meal(
+    val id: Long, val date: String, val name: String, val kcal: Int, val protein: Int,
+    val carbs: Int = 0, val fat: Int = 0, val slot: String = "", val detail: String = "",
+)
+/** Food you often eat together, added again with one tap. */
+data class Usual(val name: String, val meals: List<Meal>)
 /** seconds is running time without pauses; total includes them. */
 data class Run(
     val date: String, val meters: Float, val seconds: Long,
@@ -32,10 +38,20 @@ data class AppData(
     val goals: Goals = Goals(),
     val music: String = "https://music.youtube.com",
     val profile: Profile = Profile(),
-    /** Date to position in splitDays. */
-    val split: Map<String, Int> = emptyMap(),
+    /** Date to the names of what was trained that day. */
+    val workouts: Map<String, Set<String>> = emptyMap(),
+    /** Workouts you added with the + button. */
+    val myWorkouts: List<String> = emptyList(),
     /** Dates with a morning run ticked by hand. */
     val ran: Set<String> = emptySet(),
+    /** Run tracking ignores GPS readings that are less accurate than this many metres. */
+    val gpsLimit: Int = 30,
+    /** Your own recipes and packet foods. */
+    val myFoods: List<Food> = emptyList(),
+    val usuals: List<Usual> = emptyList(),
+    /** Grams of food in your katori, and of flour in your medium 7-inch roti. */
+    val katori: Int = 150,
+    val rotiFlour: Int = 30,
 )
 
 fun today(): String = LocalDate.now().toString()
@@ -81,8 +97,8 @@ object Store {
     }
 
     fun isEmpty() = data.run {
-        profile == Profile() && sets.isEmpty() && meals.isEmpty() && runs.isEmpty() &&
-            split.isEmpty() && ran.isEmpty() && done.values.all { it.isEmpty() } && water.values.all { it == 0 }
+        profile == Profile() && sets.isEmpty() && meals.isEmpty() && runs.isEmpty() && myFoods.isEmpty() && usuals.isEmpty() &&
+            workouts.isEmpty() && myWorkouts.isEmpty() && ran.isEmpty() && done.values.all { it.isEmpty() } && water.values.all { it == 0 }
     }
 
     private fun save() {
@@ -108,18 +124,45 @@ object Store {
 
     private fun JSONArray.strings() = List(length()) { getString(it) }
 
+    private fun mealToJson(m: Meal) = JSONObject().put("id", m.id).put("d", m.date).put("n", m.name).put("k", m.kcal)
+        .put("p", m.protein).put("c", m.carbs).put("f", m.fat).put("s", m.slot).put("t", m.detail)
+
+    private fun mealFromJson(o: JSONObject) = Meal(
+        o.getLong("id"), o.getString("d"), o.getString("n"), o.getInt("k"), o.getInt("p"),
+        o.optInt("c"), o.optInt("f"), o.optString("s"), o.optString("t"),
+    )
+
     private fun toJson(d: AppData) = JSONObject()
         .put("habits", JSONArray(d.habits))
         .put("done", JSONObject().also { o -> d.done.forEach { (k, v) -> o.put(k, JSONArray(v.toList())) } })
         .put("water", JSONObject().also { o -> d.water.forEach { (k, v) -> o.put(k, v) } })
         .put("sets", list(d.sets) { JSONObject().put("d", it.date).put("e", it.exercise).put("kg", it.kg.toDouble()).put("r", it.reps) })
-        .put("meals", list(d.meals) { JSONObject().put("id", it.id).put("d", it.date).put("n", it.name).put("k", it.kcal).put("p", it.protein) })
+        .put("meals", list(d.meals, ::mealToJson))
+        .put("myFoods", list(d.myFoods) { it.toJson() })
+        .put("usuals", list(d.usuals) { JSONObject().put("n", it.name).put("m", list(it.meals, ::mealToJson)) })
+        .put("katori", d.katori)
+        .put("rotiFlour", d.rotiFlour)
         .put("runs", list(d.runs) { JSONObject().put("d", it.date).put("m", it.meters.toDouble()).put("s", it.seconds).put("at", it.start).put("t", it.total).put("r", it.route).put("n", it.note) })
         .put("goals", JSONObject().put("k", d.goals.kcal).put("p", d.goals.protein).put("w", d.goals.water).put("km", d.goals.weekKm))
         .put("music", d.music)
+        .put("gps", d.gpsLimit)
         .put("ran", JSONArray(d.ran.toList()))
-        .put("split", JSONObject().also { o -> d.split.forEach { (k, v) -> o.put(k, v) } })
+        .put("workouts", JSONObject().also { o -> d.workouts.forEach { (k, v) -> o.put(k, JSONArray(v.toList())) } })
+        .put("myWorkouts", JSONArray(d.myWorkouts))
         .put("profile", JSONObject().put("n", d.profile.name).put("h", d.profile.heightCm).put("w", d.profile.weightKg).put("g", d.profile.goal))
+
+    /** Earlier versions saved a position in this fixed list. Keeps those days (also in old backups). */
+    private val oldRotation = listOf(
+        "Chest,Triceps", "Back,Biceps", "Shoulder", "Leg", "Rest", "Biceps,Triceps", "Chest,Back", "Shoulder",
+        "Chest or Shoulder", "Back or Shoulder", "Chest", "Back", "Biceps", "Triceps,Shoulder", "Triceps", "Running",
+    )
+
+    private fun oldWorkouts(o: JSONObject): Map<String, Set<String>> {
+        val split = o.optJSONObject("split") ?: return emptyMap()
+        return split.keys().asSequence().mapNotNull { date ->
+            oldRotation.getOrNull(split.getInt(date))?.let { date to it.split(",").toSet() }
+        }.toMap()
+    }
 
     private fun fromJson(o: JSONObject): AppData {
         val done = o.getJSONObject("done")
@@ -130,15 +173,22 @@ object Store {
             done = done.keys().asSequence().associateWith { done.getJSONArray(it).strings().toSet() },
             water = water.keys().asSequence().associateWith { water.getInt(it) },
             sets = o.items("sets") { SetLog(it.getString("d"), it.getString("e"), it.getDouble("kg").toFloat(), it.getInt("r")) },
-            meals = o.items("meals") { Meal(it.getLong("id"), it.getString("d"), it.getString("n"), it.getInt("k"), it.getInt("p")) },
+            meals = o.items("meals", ::mealFromJson),
+            myFoods = o.items("myFoods", ::foodFromJson),
+            usuals = o.items("usuals") { u -> Usual(u.getString("n"), u.items("m", ::mealFromJson)) },
+            katori = o.optInt("katori", 150),
+            rotiFlour = o.optInt("rotiFlour", 30),
             runs = o.items("runs") { Run(
                 it.getString("d"), it.getDouble("m").toFloat(), it.getLong("s"),
                 it.optLong("at"), it.optLong("t", it.getLong("s")), it.optString("r"), it.optString("n"),
             ) },
             goals = Goals(g.getInt("k"), g.getInt("p"), g.getInt("w"), g.getInt("km")),
             music = o.getString("music"),
+            gpsLimit = o.optInt("gps", 30),
             ran = o.optJSONArray("ran")?.strings()?.toSet().orEmpty(),
-            split = o.optJSONObject("split")?.let { s -> s.keys().asSequence().associateWith { s.getInt(it) } }.orEmpty(),
+            workouts = o.optJSONObject("workouts")?.let { w -> w.keys().asSequence().associateWith { w.getJSONArray(it).strings().toSet() } }
+                ?: oldWorkouts(o),
+            myWorkouts = o.optJSONArray("myWorkouts")?.strings().orEmpty(),
             // Data saved by the first version has no profile.
             profile = o.optJSONObject("profile")?.let { Profile(it.optString("n"), it.optString("h"), it.optString("w"), it.optString("g")) } ?: Profile(),
         )

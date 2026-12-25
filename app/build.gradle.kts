@@ -21,7 +21,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.2"
-        listOf("SUPABASE_URL", "SUPABASE_KEY", "GOOGLE_WEB_CLIENT_ID").forEach {
+        listOf("SUPABASE_URL", "SUPABASE_KEY", "GOOGLE_WEB_CLIENT_ID", "ESRI_API_KEY").forEach {
             buildConfigField("String", it, "\"${env.getProperty(it, "").trim().trim('"')}\"")
         }
     }

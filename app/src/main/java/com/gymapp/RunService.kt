@@ -20,7 +20,7 @@ import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 
-const val MAX_ACCURACY = 30f // metres; worse fixes are ignored
+private const val GOOD_ACCURACY = 30f // metres; up to this, short steps can be trusted
 private const val MAX_SPEED = 12f // m/s; faster than this is a GPS jump, not running
 
 /** Live state of the current run, shared by the service and the screen. */
@@ -96,15 +96,18 @@ class RunService : Service() {
      */
     private fun record(location: Location) {
         Tracker.accuracy = location.accuracy
-        if (Tracker.paused || location.accuracy > MAX_ACCURACY) return
+        val limit = Store.data.gpsLimit.toFloat() // chosen on the Run screen
+        if (Tracker.paused || location.accuracy > limit) return
         val previous = Tracker.last
-        if (previous == null && location.accuracy > 20f) return // start from a good point
+        // Start from a good point, unless the user has chosen to accept weak GPS.
+        if (previous == null && location.accuracy > if (limit > GOOD_ACCURACY) limit else minOf(limit, 20f)) return
         if (previous != null) {
             val step = previous.distanceTo(location)
             val elapsed = (location.elapsedRealtimeNanos - previous.elapsedRealtimeNanos) / 1e9f
             if (elapsed <= 0f || step / elapsed > MAX_SPEED) return
-            // While moving, take short steps to follow curves. While still, ignore GPS drift.
-            val moving = location.hasSpeed() && location.speed > 0.7f
+            // While moving with good GPS, take short steps to follow curves.
+            // Otherwise a step must be bigger than its own error, so drift is not counted.
+            val moving = location.hasSpeed() && location.speed > 0.7f && location.accuracy <= GOOD_ACCURACY
             if (step < if (moving) 3f else maxOf(8f, location.accuracy)) return
             Tracker.meters += step
         }

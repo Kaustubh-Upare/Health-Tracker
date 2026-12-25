@@ -9,12 +9,12 @@ data class DayStats(
     val meals: List<Meal> = emptyList(),
     val sets: List<SetLog> = emptyList(),
     val runs: List<Run> = emptyList(),
-    val split: SplitDay? = null,
+    val workouts: Set<String> = emptySet(),
     val ranByHand: Boolean = false,
 ) {
     val morningRun get() = ranByHand || runs.isNotEmpty()
 
-    val active get() = habitsDone.isNotEmpty() || water > 0 || meals.isNotEmpty() || sets.isNotEmpty() || runs.isNotEmpty() || split != null || ranByHand
+    val active get() = habitsDone.isNotEmpty() || water > 0 || meals.isNotEmpty() || sets.isNotEmpty() || runs.isNotEmpty() || workouts.isNotEmpty() || ranByHand
     val kcal get() = meals.sumOf { it.kcal }
     val protein get() = meals.sumOf { it.protein }
     val km get() = runs.sumOf { it.meters.toDouble() } / 1000
@@ -38,10 +38,10 @@ class History(d: AppData, val today: LocalDate) {
         val meals = d.meals.groupBy { it.date }
         val sets = d.sets.groupBy { it.date }
         val runs = d.runs.groupBy { it.date }
-        days = (d.done.keys + d.water.keys + meals.keys + sets.keys + runs.keys + d.split.keys + d.ran).associate { key ->
+        days = (d.done.keys + d.water.keys + meals.keys + sets.keys + runs.keys + d.workouts.keys + d.ran).associate { key ->
             LocalDate.parse(key) to DayStats(
                 d.done[key].orEmpty(), d.water[key] ?: 0, meals[key].orEmpty(), sets[key].orEmpty(), runs[key].orEmpty(),
-                d.split[key]?.let { splitDays.getOrNull(it) },
+                d.workouts[key].orEmpty(),
                 key in d.ran,
             )
         }

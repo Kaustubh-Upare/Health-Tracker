@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import android.view.MotionEvent
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,10 +24,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.osmdroid.config.Configuration
 import org.osmdroid.mapsforge.MapsForgeTileProvider
+import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.tileprovider.util.SimpleRegisterReceiver
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
+import org.osmdroid.util.MapTileIndex
 import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
@@ -35,21 +38,32 @@ import org.osmdroid.views.overlay.Polyline
 import org.osmdroid.views.overlay.TilesOverlay
 import java.io.File
 
-/** A dark map that uses the downloaded region when there is one. */
-fun newMapView(context: Context): MapView {
+/** Esri satellite photos. Needs internet and a free API key in .env. */
+private val satelliteTiles = object : OnlineTileSourceBase(
+    "EsriImagery", 0, 18, 256, "",
+    arrayOf("https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/"),
+    "Powered by Esri",
+) {
+    override fun getTileURLString(pMapTileIndex: Long) =
+        "$baseUrl${MapTileIndex.getZoom(pMapTileIndex)}/${MapTileIndex.getY(pMapTileIndex)}/" +
+            "${MapTileIndex.getX(pMapTileIndex)}?token=${BuildConfig.ESRI_API_KEY}"
+}
+
+/** A dark map that uses the downloaded region when there is one, or satellite photos. */
+fun newMapView(context: Context, satellite: Boolean = false): MapView {
     Configuration.getInstance().apply {
         userAgentValue = context.packageName
         osmdroidBasePath = File(context.cacheDir, "osmdroid")
         osmdroidTileCache = File(context.cacheDir, "osmdroid/tiles")
     }
     return MapView(context).apply {
-        val source = OfflineMap.tileSource()
+        val source = if (satellite) null else OfflineMap.tileSource()
         if (source != null) tileProvider = MapsForgeTileProvider(SimpleRegisterReceiver(context), source, null)
-        else setTileSource(TileSourceFactory.MAPNIK)
+        else setTileSource(if (satellite) satelliteTiles else TileSourceFactory.MAPNIK)
         isTilesScaledToDpi = true
         setMultiTouchControls(true)
         zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
-        overlayManager.tilesOverlay.setColorFilter(TilesOverlay.INVERT_COLORS)
+        if (!satellite) overlayManager.tilesOverlay.setColorFilter(TilesOverlay.INVERT_COLORS)
         controller.setZoom(17.0)
     }
 }
@@ -122,9 +136,12 @@ fun RunMap(points: List<Point>, live: Boolean, modifier: Modifier = Modifier, al
     val position = livePosition(live && allowed && points.isEmpty())
     val here = position.location?.let { GeoPoint(it.latitude, it.longitude) }
     val offline = OfflineMap.file
+    var satellite by remember { mutableStateOf(false) }
+    var shown by remember { mutableStateOf<MapView?>(null) }
+    var camera by remember { mutableStateOf<Pair<GeoPoint, Double>?>(null) } // kept when switching views
 
     Box(modifier.clip(RoundedCornerShape(28.dp)).clipToBounds()) {
-        key(offline?.path) { // a new map view when the downloaded map changes
+        key(offline?.path, satellite) { // a new map view when the pictures change
             var map by remember { mutableStateOf<MapView?>(null) }
             DisposableEffect(Unit) {
                 onDispose { map?.onPause(); map?.onDetach() }
@@ -132,7 +149,8 @@ fun RunMap(points: List<Point>, live: Boolean, modifier: Modifier = Modifier, al
             AndroidView(
                 modifier = Modifier.fillMaxSize().clipToBounds(),
                 factory = { context ->
-                    newMapView(context).apply {
+                    newMapView(context, satellite).apply {
+                        camera?.let { controller.setZoom(it.second); controller.setCenter(it.first) }
                         // Keep the scrolling page from stealing drags and pinches.
                         setOnTouchListener { view, event ->
                             view.parent.requestDisallowInterceptTouchEvent(true)
@@ -141,6 +159,7 @@ fun RunMap(points: List<Point>, live: Boolean, modifier: Modifier = Modifier, al
                         }
                         onResume()
                         map = this
+                        shown = this
                     }
                 },
                 update = { view ->
@@ -204,12 +223,30 @@ fun RunMap(points: List<Point>, live: Boolean, modifier: Modifier = Modifier, al
             "Accurate to ±${position.location.accuracy.toInt()} m",
             Modifier.align(Alignment.TopStart).padding(12.dp).then(chip), fontSize = 12.sp,
         )
-        if (live && !follow) Text(
-            "◎ Recenter",
-            Modifier.align(Alignment.TopEnd).padding(12.dp).bounceClick { follow = true }.then(chip),
-            color = Lime, fontSize = 12.sp,
-        )
-        val bounds = OfflineMap.tileSource()?.boundsOsmdroid
+        Column(
+            Modifier.align(Alignment.TopEnd).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.End,
+        ) {
+            Text(
+                if (satellite) "Map" else "Satellite",
+                Modifier.bounceClick {
+                    if (BuildConfig.ESRI_API_KEY.isEmpty()) Toast.makeText(
+                        context, "Satellite needs a free key: see SETUP.md", Toast.LENGTH_LONG,
+                    ).show() else {
+                        shown?.let { camera = GeoPoint(it.mapCenter.latitude, it.mapCenter.longitude) to it.zoomLevelDouble }
+                        satellite = !satellite
+                    }
+                }.then(chip),
+                fontSize = 12.sp,
+            )
+            if (live && !follow) Text(
+                "◎ Recenter",
+                Modifier.bounceClick { follow = true }.then(chip),
+                color = Lime, fontSize = 12.sp,
+            )
+        }
+        val bounds = if (satellite) null else OfflineMap.tileSource()?.boundsOsmdroid
         val spot = here ?: points.lastOrNull()?.let { GeoPoint(it.lat, it.lon) }
         if (bounds != null && spot != null &&
             (spot.latitude !in bounds.latSouth..bounds.latNorth || spot.longitude !in bounds.lonWest..bounds.lonEast)
@@ -218,7 +255,8 @@ fun RunMap(points: List<Point>, live: Boolean, modifier: Modifier = Modifier, al
             Modifier.align(Alignment.Center).then(chip), color = Lime, fontSize = 12.sp,
         )
         Text(
-            "© OpenStreetMap contributors",
+            if (satellite) "Powered by Esri · Esri, Maxar, Earthstar Geographics, GIS User Community"
+            else "© OpenStreetMap contributors",
             Modifier.align(Alignment.BottomStart).background(Bg.copy(alpha = 0.7f)).padding(horizontal = 8.dp, vertical = 2.dp),
             color = Muted, fontSize = 9.sp,
         )

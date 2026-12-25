@@ -9,8 +9,10 @@ import android.location.LocationManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -22,9 +24,12 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -91,12 +96,13 @@ fun RunScreen() {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         val accuracy = Tracker.accuracy
+        val limit = Store.data.gpsLimit
         Label(
             when {
                 !Tracker.active -> "Run · ready"
                 Tracker.paused -> "Run · paused"
                 accuracy == null -> "Run · searching for GPS"
-                accuracy > MAX_ACCURACY -> "Weak GPS ±${accuracy.toInt()} m · go outdoors"
+                accuracy > limit -> "Weak GPS ±${accuracy.toInt()} m · not counting"
                 else -> "● Recording · GPS ±${accuracy.toInt()} m"
             }
         )
@@ -110,6 +116,7 @@ fun RunScreen() {
             Stat("Pace · /km", pace(Tracker.meters, seconds), Modifier.weight(1f))
         }
         if (paused > 0) Text("Paused for ${clock(paused)}", color = Muted)
+        GpsLimit(limit)
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             if (!Tracker.active) {
                 PillButton("START", Modifier.weight(1f)) {
@@ -148,6 +155,33 @@ fun RunScreen() {
     )
 
     opened?.let { RunSummary(it) { opened = null } }
+}
+
+@Composable
+private fun GpsLimit(chosen: Int) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Label("Ignore GPS worse than")
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(10, 20, 30, 50, 100).forEach { metres ->
+                Text(
+                    "±$metres m",
+                    Modifier.weight(1f).bounceClick { Store.update { it.copy(gpsLimit = metres) } }
+                        .clip(RoundedCornerShape(50)).background(if (metres == chosen) Lime else CardHigh)
+                        .padding(vertical = 10.dp),
+                    color = if (metres == chosen) Bg else Color.White,
+                    fontSize = 12.sp, textAlign = TextAlign.Center, maxLines = 1,
+                )
+            }
+        }
+        Text(
+            when {
+                chosen < 30 -> "Strict: more exact, but may record nothing if GPS is weak"
+                chosen > 30 -> "Loose: records with weak GPS, but distance is less exact"
+                else -> "Normal: best for most runs"
+            },
+            color = Muted, fontSize = 12.sp,
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
