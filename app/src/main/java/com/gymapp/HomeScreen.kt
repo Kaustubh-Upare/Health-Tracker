@@ -65,7 +65,7 @@ fun HomeScreen(go: (Tab) -> Unit, openProfile: () -> Unit) {
                 ) { Text(d.profile.name.take(1).uppercase().ifEmpty { "☺" }, color = Bg, fontSize = 22.sp, fontWeight = FontWeight.Black) }
             }
         }
-        item { SplitCard(d, selected, today, Modifier.enter(1)) { go(Tab.Run) } }
+        item { SplitCard(d, selected, today, Modifier.enter(1), { go(Tab.Run) }) { go(Tab.Gym) } }
         item { StreakCard(history, Modifier.enter(2)) }
         item {
             Box(Modifier.enter(3)) {
@@ -236,7 +236,7 @@ private fun DayDetails(d: AppData, history: History, date: LocalDate) {
         }
         if (day.sets.isNotEmpty()) {
             day.sets.groupBy { it.exercise }.forEach { (name, sets) ->
-                Text("$name  ·  ${sets.size} sets  ·  top ${sets.maxOf { it.kg }} kg", fontSize = 13.sp)
+                Text("$name  ·  ${sets.size} sets  ·  best ${best(sets)?.weight()}", fontSize = 13.sp)
             }
         }
         day.meals.forEach { Text("${it.name}  ·  ${it.kcal} kcal", color = Muted, fontSize = 13.sp) }

@@ -46,7 +46,7 @@ private fun number(text: String) = text.replace(',', '.').toFloatOrNull()?.takeI
 
 /** A number with - and + that can also be typed. */
 @Composable
-private fun Stepper(value: Float, step: Float, unit: String, modifier: Modifier = Modifier, max: Float = 5000f, onChange: (Float) -> Unit) {
+fun Stepper(value: Float, step: Float, unit: String, modifier: Modifier = Modifier, max: Float = 5000f, onChange: (Float) -> Unit) {
     var text by remember { mutableStateOf(show(value)) }
     LaunchedEffect(value) { if ((number(text) ?: 0f) != value) text = show(value) }
     @Composable
@@ -129,7 +129,7 @@ fun AddFood(all: List<Food>, date: String, slot: String, setSlot: (String) -> Un
     val shown = remember(all, query, group, if (group == RECENT) d.meals else null) {
         when {
             query.isNotBlank() -> Foods.search(all, query)
-            group == RECENT -> all.associateBy { it.name }.let { byName ->
+            group == RECENT -> all.asReversed().associateBy { it.name }.let { byName ->
                 d.meals.asReversed().asSequence().map { it.name }.distinct().mapNotNull { byName[it] }.take(40).toList()
             }
             group == MAHARASHTRA -> all.filter { it.maharashtrian }
@@ -254,7 +254,7 @@ private fun FoodSheet(food: Food, slot: String, close: () -> Unit, add: (Portion
             if (unit == "katori") Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("How much your katori holds. Weigh it once.", Modifier.weight(1f), color = Muted, fontSize = 12.sp)
                 Stepper(katori.toFloat(), 10f, "g in a katori", Modifier.width(190.dp), max = 600f) { g ->
-                    Store.update { it.copy(katori = g.roundToInt().coerceAtLeast(1)) }
+                    if (g >= 1) Store.update { it.copy(katori = g.roundToInt()) } // an empty box keeps the old size
                 }
             }
             if (food.oil > 0) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
@@ -368,7 +368,7 @@ fun RotiPage(all: List<Food>, date: String, slot: String, setSlot: (String) -> U
                 color = Muted, fontSize = 13.sp,
             )
             Stepper(Store.data.rotiFlour.toFloat(), 1f, "g flour in a medium 7-inch roti", Modifier.fillMaxWidth(), max = 200f) { g ->
-                Store.update { it.copy(rotiFlour = g.roundToInt().coerceAtLeast(1)) }
+                if (g >= 1) Store.update { it.copy(rotiFlour = g.roundToInt()) }
             }
         }
     }
@@ -474,7 +474,8 @@ fun RecipePage(all: List<Food>, back: () -> Unit) {
     // One "name<tab>grams" per line, so it survives leaving the tab.
     var lines by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
-    val byName = remember(all) { all.associateBy { it.name } }
+    // Reversed, so your own food wins when a name is used twice.
+    val byName = remember(all) { all.asReversed().associateBy { it.name } }
     val parts = remember(lines, byName) {
         lines.lines().mapNotNull { l ->
             val (food, grams) = l.split('\t').takeIf { it.size == 2 } ?: return@mapNotNull null

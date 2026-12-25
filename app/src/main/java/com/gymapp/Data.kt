@@ -11,7 +11,11 @@ import java.io.File
 import java.time.LocalDate
 import java.util.concurrent.Executors
 
-data class SetLog(val date: String, val exercise: String, val kg: Float, val reps: Int)
+/** kg is everything together. left, right and bar say how it was loaded (see Load); at is the time it was logged. */
+data class SetLog(
+    val date: String, val exercise: String, val kg: Float, val reps: Int,
+    val left: List<Float> = emptyList(), val right: List<Float> = emptyList(), val bar: Float = 0f, val at: Long = 0,
+)
 /** slot is Breakfast, Lunch, Snack or Dinner; empty for meals logged before slots existed. detail says how much. */
 data class Meal(
     val id: Long, val date: String, val name: String, val kcal: Int, val protein: Int,
@@ -52,6 +56,12 @@ data class AppData(
     /** Grams of food in your katori, and of flour in your medium 7-inch roti. */
     val katori: Int = 150,
     val rotiFlour: Int = 30,
+    /** Workout plans you arranged yourself, by muscles ("Chest+Triceps"). */
+    val plans: Map<String, List<PlanItem>> = emptyMap(),
+    /** Seconds of rest between sets. */
+    val rest: Int = 90,
+    /** When the last workout was started, in milliseconds. */
+    val started: Long = 0,
 )
 
 fun today(): String = LocalDate.now().toString()
@@ -98,7 +108,7 @@ object Store {
 
     fun isEmpty() = data.run {
         profile == Profile() && sets.isEmpty() && meals.isEmpty() && runs.isEmpty() && myFoods.isEmpty() && usuals.isEmpty() &&
-            workouts.isEmpty() && myWorkouts.isEmpty() && ran.isEmpty() && done.values.all { it.isEmpty() } && water.values.all { it == 0 }
+            workouts.isEmpty() && myWorkouts.isEmpty() && ran.isEmpty() && plans.isEmpty() && done.values.all { it.isEmpty() } && water.values.all { it == 0 }
     }
 
     private fun save() {
@@ -124,6 +134,20 @@ object Store {
 
     private fun JSONArray.strings() = List(length()) { getString(it) }
 
+    private fun JSONArray?.kilos() = if (this == null) emptyList() else List(length()) { getDouble(it).toFloat() }
+
+    private fun setToJson(s: SetLog) = JSONObject().put("d", s.date).put("e", s.exercise).put("kg", s.kg.toDouble()).put("r", s.reps).also {
+        if (s.left.isNotEmpty()) it.put("l", JSONArray(s.left.map(Float::toDouble)))
+        if (s.right.isNotEmpty()) it.put("rt", JSONArray(s.right.map(Float::toDouble)))
+        if (s.bar > 0) it.put("b", s.bar.toDouble())
+        if (s.at > 0) it.put("at", s.at)
+    }
+
+    private fun setFromJson(o: JSONObject) = SetLog(
+        o.getString("d"), o.getString("e"), o.getDouble("kg").toFloat(), o.getInt("r"),
+        o.optJSONArray("l").kilos(), o.optJSONArray("rt").kilos(), o.optDouble("b", 0.0).toFloat(), o.optLong("at"),
+    )
+
     private fun mealToJson(m: Meal) = JSONObject().put("id", m.id).put("d", m.date).put("n", m.name).put("k", m.kcal)
         .put("p", m.protein).put("c", m.carbs).put("f", m.fat).put("s", m.slot).put("t", m.detail)
 
@@ -136,7 +160,12 @@ object Store {
         .put("habits", JSONArray(d.habits))
         .put("done", JSONObject().also { o -> d.done.forEach { (k, v) -> o.put(k, JSONArray(v.toList())) } })
         .put("water", JSONObject().also { o -> d.water.forEach { (k, v) -> o.put(k, v) } })
-        .put("sets", list(d.sets) { JSONObject().put("d", it.date).put("e", it.exercise).put("kg", it.kg.toDouble()).put("r", it.reps) })
+        .put("sets", list(d.sets, ::setToJson))
+        .put("plans", JSONObject().also { o ->
+            d.plans.forEach { (k, v) -> o.put(k, list(v) { JSONObject().put("e", it.exercise).put("s", it.sets).put("r", it.reps) }) }
+        })
+        .put("rest", d.rest)
+        .put("started", d.started)
         .put("meals", list(d.meals, ::mealToJson))
         .put("myFoods", list(d.myFoods) { it.toJson() })
         .put("usuals", list(d.usuals) { JSONObject().put("n", it.name).put("m", list(it.meals, ::mealToJson)) })
@@ -172,7 +201,12 @@ object Store {
             habits = o.getJSONArray("habits").strings(),
             done = done.keys().asSequence().associateWith { done.getJSONArray(it).strings().toSet() },
             water = water.keys().asSequence().associateWith { water.getInt(it) },
-            sets = o.items("sets") { SetLog(it.getString("d"), it.getString("e"), it.getDouble("kg").toFloat(), it.getInt("r")) },
+            sets = o.items("sets", ::setFromJson),
+            plans = o.optJSONObject("plans")?.let { p ->
+                p.keys().asSequence().associateWith { key -> p.items(key) { PlanItem(it.getString("e"), it.getInt("s"), it.getInt("r")) } }
+            }.orEmpty(),
+            rest = o.optInt("rest", 90),
+            started = o.optLong("started"),
             meals = o.items("meals", ::mealFromJson),
             myFoods = o.items("myFoods", ::foodFromJson),
             usuals = o.items("usuals") { u -> Usual(u.getString("n"), u.items("m", ::mealFromJson)) },

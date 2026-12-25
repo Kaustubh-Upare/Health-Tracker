@@ -141,7 +141,7 @@ class Renderer(val size: Int, internal val anatomy: Anatomy) {
     /** Small pictures use the lighter model. */
     internal val pieces get() = if (size <= 300) anatomy.light else anatomy.detail
 
-    fun render(exercise: Exercise, t: Float, angle: Float): IntArray {
+    fun render(exercise: Exercise, t: Float, angle: Float, load: Load? = null): IntArray {
         pixels.fill(0)
         depth.fill(-1e9f)
         part.fill(0)
@@ -150,7 +150,7 @@ class Renderer(val size: Int, internal val anatomy: Anatomy) {
         solidJobs.clear()
         clearJobs.clear()
         parts = 0
-        drawScene(exercise, t, angle)
+        drawScene(exercise, t, angle, load)
         inStrips { top, bottom ->
             solidJobs.forEach { fill(it, top, bottom) }
             clearJobs.forEach { fill(it, top, bottom) } // see-through things go on top of the solid ones

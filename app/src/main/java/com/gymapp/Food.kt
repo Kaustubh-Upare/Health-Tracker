@@ -85,7 +85,7 @@ fun foodFromJson(o: JSONObject): Food {
 /** Marathi and Hindi words are typed in many ways: bhaaji/bhaji, wada/vada, thecha/techa. */
 fun plainSpelling(text: String): String {
     val s = text.lowercase().replace("aa", "a").replace("ee", "i").replace("oo", "u")
-        .replace("w", "v").replace("z", "j").replace("th", "t").replace("dh", "d").replace("bh", "b").replace("ph", "f")
+        .replace("ck", "k").replace("w", "v").replace("z", "j").replace("th", "t").replace("dh", "d").replace("bh", "b").replace("ph", "f")
     val out = StringBuilder()
     for (c in s) when {
         !c.isLetterOrDigit() -> if (out.isNotEmpty() && out.last() != ' ') out.append(' ')

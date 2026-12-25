@@ -80,14 +80,28 @@ fun parseExercise(o: Map<String, Any?>): Exercise {
  * The same muscles on a person just standing, arms a little out. Some muscles face the floor or a bench
  * during the exercise itself, so this is where all of them can be seen.
  */
-fun standing(e: Exercise): Exercise {
+fun standing(e: Exercise) = standing(e.name, e.muscles, e.helpers, e.effort)
+
+/** One body map for a whole workout: every muscle, by how many sets worked it and how hard. */
+fun standing(work: List<Pair<Exercise, Int>>): Exercise {
+    val total = HashMap<String, Float>()
+    for ((e, sets) in work) for (muscle in e.muscles + e.helpers) {
+        total[muscle] = (total[muscle] ?: 0f) + (e.effort[muscle] ?: 60) * sets
+    }
+    val most = total.values.maxOrNull()?.coerceAtLeast(1f) ?: 1f
+    val effort = total.mapValues { (it.value / most * 100).roundToInt() }
+    val main = work.filter { it.second > 0 }.flatMap { it.first.muscles }.toSet()
+    return standing("Workout", effort.keys.filter { it in main }, effort.filter { it.key !in main && it.value > 0 }.keys.toList(), effort)
+}
+
+private fun standing(name: String, muscles: List<String>, helpers: List<String>, effort: Map<String, Int>): Exercise {
     val pose = Pose(
         P2(50f, 52f), 180f, 0f,
         Limb(null, 1f, 17f, 12f, 1f, 1f), Limb(null, 1f, 9f, 4f, 1f, 1f), null, null, null,
     )
     return Exercise(
-        e.name, e.group, e.verb, "none", front = true, oneHand = false, hold = true, repMillis = e.repMillis,
-        e.muscles, e.helpers, e.effort, view = 0f, seated = false, neutral = false,
+        name, "", "", "none", front = true, oneHand = false, hold = true, repMillis = 3200,
+        muscles, helpers, effort, view = 0f, seated = false, neutral = false,
         listOf(10f, 10f, 10f, 10f), listOf(0f, 0f, 0f, 0f), listOf(5f, 6f), null, emptyList(), emptyList(), pose, pose,
     )
 }
@@ -218,8 +232,11 @@ private fun faces(c: List<V3>): List<Mesh> {
 private class ArmAt(val shoulder: V3, val elbow: V3, val hand: V3)
 private class LegAt(val hip: V3, val knee: V3, val ankle: V3, val toe: V3)
 
-/** The whole picture for one moment. t goes from 0 (start of the movement) to 1 (end). */
-internal fun Renderer.drawScene(e: Exercise, t: Float, angle: Float) {
+/** Radius of the biggest plate, in stage units. */
+private const val PLATE_RADIUS = 9f
+
+/** The whole picture for one moment. t goes from 0 (start of the movement) to 1 (end). load shows the real weights. */
+internal fun Renderer.drawScene(e: Exercise, t: Float, angle: Float, load: Load?) {
     val a = e.a
     val b = e.b
     val lying = !e.front && abs(sin(rad(a.torso))) > 0.7f
@@ -427,11 +444,44 @@ internal fun Renderer.drawScene(e: Exercise, t: Float, angle: Float) {
 
     fun piece(from: V3, to: V3, radius: Float, color: Int, alpha: Float = 1f) = draw(rod(from, to, radius), color, alpha)
 
-    fun dumbbell(at: V3, axis: V3) {
+    /** A heavier dumbbell is drawn bigger. */
+    fun dumbbell(at: V3, axis: V3, kg: Float?) {
+        val radius = if (kg == null) 3.4f else (2f + sqrt(kg) * 0.42f).coerceAtMost(5.2f)
+        val end = 2.8f + radius * 0.7f
         piece(at - axis * 3.6f, at + axis * 3.6f, 0.85f, METAL)
-        for (end in floatArrayOf(-1f, 1f)) {
-            piece(at + axis * (end * 2.8f), at + axis * (end * 5.2f), 3.4f, PLATE)
-            piece(at + axis * (end * 5.2f), at + axis * (end * 5.7f), 1.2f, METAL)
+        for (way in floatArrayOf(-1f, 1f)) {
+            piece(at + axis * (way * 2.8f), at + axis * (way * end), radius, PLATE)
+            piece(at + axis * (way * end), at + axis * (way * (end + 0.5f)), 1.2f, METAL)
+        }
+    }
+
+    /** The plates on one end of a bar or sled, from "from" outward. Returns how far they reach. */
+    fun stack(from: V3, out: V3, side: List<Float>): Float {
+        // Plates between us and the body turn see-through, more so when they would cover it completely.
+        val facing = abs(out dot cam.toward)
+        val alpha = when {
+            cam.depth(from) < torsoDepth -> 1f
+            facing > 0.6f -> 1 - (0.55f).pow(1f / side.size.coerceAtLeast(1))
+            else -> 1f
+        }
+        var at = 0f
+        for (kg in side) {
+            val p = plate(kg)
+            piece(from + out * at, from + out * (at + p.width - 0.25f), p.size * PLATE_RADIUS, p.color.toInt(), alpha)
+            at += p.width
+        }
+        return at
+    }
+
+    /** The bar with the plates that are really on it. */
+    fun loadedBar(extra: Float, load: Load) {
+        val half = max(abs(r.x - l.x) / 2 + extra, 15f) - 2
+        for ((way, side) in listOf(-1f to load.right, 1f to load.left)) {
+            val out = X * way
+            val inner = V3(between.x + way * half, between.y, between.z)
+            val reach = stack(inner, out, side)
+            piece(between, inner + out * max(reach + 1.8f, 5f), 0.95f, METAL)
+            piece(inner - out * 0.9f, inner, 1.8f, METAL)
         }
     }
 
@@ -467,17 +517,17 @@ internal fun Renderer.drawScene(e: Exercise, t: Float, angle: Float) {
     }
 
     when (e.gear) {
-        "bar" -> bar(10f, 6.5f)
-        "ez" -> bar(7f, 5f)
+        "bar" -> if (load != null) loadedBar(10f, load) else bar(10f, 6.5f)
+        "ez" -> if (load != null) loadedBar(8f, load) else bar(7f, 5f)
         "lat" -> bar(5f, 0f)
         "handle" -> listOf(r, l).forEach { piece(it - X * 2.8f, it + X * 2.8f, 1.15f, PLATE) }
         "dumbbell" -> when {
-            singleArm -> dumbbell(r, Z)
-            e.oneHand -> dumbbell(between, Y) // one dumbbell held with both hands
+            singleArm -> dumbbell(r, Z, load?.bar)
+            e.oneHand -> dumbbell(between, Y, load?.bar) // one dumbbell held with both hands
             else -> {
                 val axis = if (e.neutral) Z else X
-                dumbbell(r, axis)
-                dumbbell(l, axis)
+                dumbbell(r, axis, load?.right?.sum())
+                dumbbell(l, axis, load?.left?.sum())
             }
         }
         "pad" -> {
@@ -494,6 +544,11 @@ internal fun Renderer.drawScene(e: Exercise, t: Float, angle: Float) {
                 listOf(-1f to -1f, -1f to 1f, 1f to 1f, 1f to -1f).map { (u, v) -> centre + push * d + X * (u * 11f) + across * (v * 11f) }
             }
             block(c, PLATE)
+            if (load != null) for ((way, side) in listOf(-1f to load.right, 1f to load.left)) {
+                val peg = centre + X * (way * 11f)
+                val reach = stack(peg, X * way, side)
+                piece(peg, peg + X * (way * max(reach + 1f, 4f)), 0.8f, METAL)
+            }
         }
     }
 }

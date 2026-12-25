@@ -87,6 +87,7 @@ fun App() {
     var tab by rememberSaveable { mutableStateOf(Tab.Home) }
     val holder = rememberSaveableStateHolder()
     var profile by rememberSaveable { mutableStateOf(false) }
+    var training by rememberSaveable { mutableStateOf(false) }
     BackHandler(tab != Tab.Home) { tab = Tab.Home }
     BackHandler(profile) { profile = false }
     Surface(Modifier.fillMaxSize(), color = Bg) {
@@ -95,13 +96,14 @@ fun App() {
                 holder.SaveableStateProvider(t.name) {
                     when (t) {
                         Tab.Home -> if (profile) ProfileScreen { profile = false } else HomeScreen({ tab = it }) { profile = true }
-                        Tab.Gym -> GymScreen()
+                        Tab.Gym -> GymScreen(training) { training = it }
                         Tab.Run -> RunScreen()
                         Tab.Diet -> DietScreen()
                     }
                 }
             }
-            Row(
+            // The live workout needs the whole screen.
+            if (!(training && tab == Tab.Gym)) Row(
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth()
                     .clip(RoundedCornerShape(50)).background(Card).padding(6.dp),
                 horizontalArrangement = Arrangement.SpaceAround,

@@ -23,13 +23,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
-private val Orange = Color(0xFFFF9F5A)
+val Orange = Color(0xFFFF9F5A)
 private val Pink = Color(0xFFFF6FA5)
 private val Cyan = Color(0xFF5AD8F0)
 private val Mint = Color(0xFF5AF0A8)
@@ -40,7 +41,7 @@ private val Sky = Color(0xFFB8C4FF)
 /** tag is shown under a calendar date; code is used when a day has more than one. */
 data class Workout(val name: String, val tag: String, val code: String, val color: Color)
 
-private const val REST = "Rest"
+const val REST = "Rest"
 
 /** The built-in choices, A-Z. Saved days store these names. */
 val workouts = listOf(
@@ -74,7 +75,7 @@ fun workoutTag(names: Collection<String>): String {
 }
 
 /** Adds or removes one workout on a day. Rest and training cannot both be chosen. */
-private fun toggleWorkout(date: LocalDate, name: String) = Store.update {
+fun toggleWorkout(date: LocalDate, name: String, all: List<Exercise>) = Store.update {
     val key = date.toString()
     val now = it.workouts[key].orEmpty()
     val next = when {
@@ -82,7 +83,7 @@ private fun toggleWorkout(date: LocalDate, name: String) = Store.update {
         name == REST -> setOf(REST)
         else -> now - REST + name
     }
-    it.copy(workouts = if (next.isEmpty()) it.workouts - key else it.workouts + (key to next))
+    it.choose(key, next, all)
 }
 
 /** A run tracked with GPS ticks this by itself; the button covers runs done without the phone. */
@@ -140,7 +141,9 @@ private fun Chip(name: String, background: Color, text: Color, mark: String?, on
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun SplitCard(data: AppData, date: LocalDate, today: LocalDate, modifier: Modifier = Modifier, onTrackRun: () -> Unit) {
+fun SplitCard(data: AppData, date: LocalDate, today: LocalDate, modifier: Modifier = Modifier, onTrackRun: () -> Unit, onTrain: () -> Unit) {
+    val context = LocalContext.current
+    val all = remember { Exercises.all(context) }
     var picking by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     val chosen = data.workouts[date.toString()].orEmpty()
@@ -157,7 +160,16 @@ fun SplitCard(data: AppData, date: LocalDate, today: LocalDate, modifier: Modifi
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Label("$whenText · workout" + if (chosen.isEmpty()) "" else " · done ✓")
+            val plan = if (date == today) data.plan(date.toString(), all) else emptyList()
+            val (done, total) = data.progress(date.toString(), plan)
+            Label(
+                "$whenText · workout" + when {
+                    chosen.isEmpty() -> ""
+                    done > 0 -> " · $done of $total sets"
+                    plan.isNotEmpty() -> " · planned"
+                    else -> " · done ✓"
+                },
+            )
             AnimatedContent(
                 chosen,
                 transitionSpec = {
@@ -167,13 +179,13 @@ fun SplitCard(data: AppData, date: LocalDate, today: LocalDate, modifier: Modifi
                 label = "workout",
             ) { names ->
                 Text(
-                    if (names.isEmpty()) "What did you train?" else workoutTitle(names),
+                    if (names.isEmpty()) { if (date == today) "What are you training?" else "What did you train?" } else workoutTitle(names),
                     fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.Black,
                 )
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 chosen.aToZ().forEach { name ->
-                    Chip(name, workout(name).color, Bg, "✕") { toggleWorkout(date, name) }
+                    Chip(name, workout(name).color, Bg, "✕") { toggleWorkout(date, name, all) }
                 }
                 Text(
                     if (chosen.isEmpty()) "+ Add workout" else "+",
@@ -183,6 +195,13 @@ fun SplitCard(data: AppData, date: LocalDate, today: LocalDate, modifier: Modifi
                 )
             }
             if (chosen.isNotEmpty()) Text("Tap + to add more. Tap a workout to remove it.", color = Muted, fontSize = 12.sp)
+            if (plan.isNotEmpty()) {
+                if (done > 0) Bar(done / total.toFloat())
+                PillButton(
+                    when { done == 0 -> "Open workout plan →"; done < total -> "Continue workout →"; else -> "Workout done ✓" },
+                    Modifier.fillMaxWidth(), filled = done < total, onClick = onTrain,
+                )
+            }
         }
     }
 
@@ -203,7 +222,7 @@ fun SplitCard(data: AppData, date: LocalDate, today: LocalDate, modifier: Modifi
                         Chip(
                             name, CardHigh, Color.White, if (mine) "✕" else null,
                             onMark = { Store.update { it.copy(myWorkouts = it.myWorkouts - name) } },
-                        ) { toggleWorkout(date, name); picking = false }
+                        ) { toggleWorkout(date, name, all); picking = false }
                     }
             }
             PillButton("Type your own", Modifier.fillMaxWidth(), filled = false) { picking = false; adding = true }
@@ -216,7 +235,7 @@ fun SplitCard(data: AppData, date: LocalDate, today: LocalDate, modifier: Modifi
             // Typing "chest" picks the existing Chest instead of making a second one.
             val name = (builtIn + data.myWorkouts).firstOrNull { it.equals(typed, ignoreCase = true) } ?: typed
             if (name !in builtIn && name !in data.myWorkouts) Store.update { it.copy(myWorkouts = it.myWorkouts + name) }
-            if (name !in chosen) toggleWorkout(date, name)
+            if (name !in chosen) toggleWorkout(date, name, all)
         }
         adding = false
     }

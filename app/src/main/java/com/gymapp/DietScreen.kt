@@ -37,8 +37,6 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 
-val Orange = Color(0xFFFFB45A)
-
 private val slotIcons = mapOf("Breakfast" to "🌅", "Lunch" to "🍛", "Snack" to "🍵", "Dinner" to "🌙")
 
 @Composable

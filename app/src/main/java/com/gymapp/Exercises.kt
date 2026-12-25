@@ -78,25 +78,30 @@ fun Figure(
     exercise: Exercise, phase: FloatState, modifier: Modifier = Modifier, steps: Int = 100, maxPixels: Int = 600,
     /** Fill a tall box and cut off the empty sides, instead of fitting the whole square in. */
     crop: Boolean = false,
+    /** The weights to show, for exercises done with a bar, dumbbells or plates. */
+    load: Load? = null,
     angle: () -> Float = { exercise.view },
 ) {
     var pixels by remember { mutableIntStateOf(0) }
     var frame by remember(exercise) { mutableStateOf<ImageBitmap?>(null) }
     val currentAngle by rememberUpdatedState(angle)
+    val currentLoad by rememberUpdatedState(load)
     val context = LocalContext.current.applicationContext
     LaunchedEffect(exercise, phase, pixels) {
-        if (pixels == 0) return@LaunchedEffect
-        val renderer = Renderer(pixels, withContext(Dispatchers.Default) { Exercises.anatomy(context) })
+        // Fixed for this round: the box can change size while a picture is still being drawn.
+        val side = pixels
+        if (side == 0) return@LaunchedEffect
+        val renderer = Renderer(side, withContext(Dispatchers.Default) { Exercises.anatomy(context) })
         // Two bitmaps, so the one on screen is never the one being written.
-        val bitmaps = Array(2) { Bitmap.createBitmap(pixels, pixels, Bitmap.Config.ARGB_8888) }
+        val bitmaps = Array(2) { Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888) }
         var next = 0
-        snapshotFlow { (progress(phase.floatValue) * steps).roundToInt() to currentAngle().roundToInt() }
+        snapshotFlow { Triple((progress(phase.floatValue) * steps).roundToInt(), currentAngle().roundToInt(), currentLoad) }
             .conflate() // if a picture takes too long, skip to the newest moment
-            .collect { (step, degrees) ->
+            .collect { (step, degrees, weights) ->
                 val bitmap = bitmaps[next]
                 withContext(Dispatchers.Default) {
-                    val picture = renderer.render(exercise, step / steps.toFloat(), degrees.toFloat())
-                    bitmap.setPixels(picture, 0, pixels, 0, 0, pixels, pixels)
+                    val picture = renderer.render(exercise, step / steps.toFloat(), degrees.toFloat(), weights)
+                    bitmap.setPixels(picture, 0, side, 0, 0, side, side)
                 }
                 frame = bitmap.asImageBitmap()
                 next = 1 - next

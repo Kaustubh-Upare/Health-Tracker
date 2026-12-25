@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -44,14 +46,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.Instant
 import java.time.LocalDate
-import java.time.temporal.ChronoUnit
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlin.math.abs
-
-private const val REST_SECONDS = 90
-
-/** Names match the workout choices on Home. */
-private val groups = listOf("Chest", "Back", "Shoulder", "Leg", "Biceps", "Triceps", "Abs")
 
 private val muscleNames = mapOf(
     "chest" to "Chest", "fdelt" to "Front shoulder", "sdelt" to "Side shoulder", "rdelt" to "Rear shoulder",
@@ -75,53 +74,132 @@ private fun searchVideo(context: Context, name: String) {
         .onFailure { Toast.makeText(context, "Could not open YouTube", Toast.LENGTH_SHORT).show() }
 }
 
-private fun logSet(day: String, exercise: Exercise, kg: Float, reps: Int) = Store.update {
-    // Logging a set also ticks the muscle group on Home.
-    val trained = it.workouts[day].orEmpty() - "Rest" + exercise.group
-    it.copy(sets = it.sets + SetLog(day, exercise.name, kg, reps), workouts = it.workouts + (day to trained))
+/** Two short pulses when the rest is over. */
+private fun buzz(context: Context) = runCatching {
+    context.getSystemService(Vibrator::class.java).vibrate(VibrationEffect.createWaveform(longArrayOf(0, 250, 150, 350), -1))
 }
 
+/** training is the live workout, which uses the whole screen. */
 @Composable
-fun GymScreen() {
+fun GymScreen(training: Boolean, setTraining: (Boolean) -> Unit) {
     val context = LocalContext.current
+    val d = Store.data
     val all = remember { Exercises.all(context) }
+    // A workout that runs past midnight still belongs to the day it was started.
+    fun startDay() = Instant.ofEpochMilli(d.started).atZone(ZoneId.systemDefault()).toLocalDate().toString()
+    val day = if (training && System.currentTimeMillis() - d.started < 6 * 3600_000L) startDay() else today()
+    val items = remember(d.workouts, d.plans, day) { d.plan(day, all) }
+    val live = remember { Live(d.nextUnfinished(day, items, 0) ?: 0) }
     var open by rememberSaveable { mutableStateOf<String?>(null) }
+    var library by rememberSaveable { mutableStateOf(false) }
+    var summary by rememberSaveable { mutableStateOf<String?>(null) } // the day to look back on
     var picked by rememberSaveable { mutableStateOf<String?>(null) } // null follows today's plan
     var restUntil by rememberSaveable { mutableLongStateOf(0L) }
+    var restTotal by rememberSaveable { mutableIntStateOf(d.rest) }
     var left by remember { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
+    val planState = rememberLazyListState()
     LaunchedEffect(restUntil) {
-        do {
+        val waiting = restUntil > SystemClock.elapsedRealtime()
+        while (true) {
             left = ((restUntil - SystemClock.elapsedRealtime() + 999) / 1000).toInt().coerceAtLeast(0)
+            if (left == 0) break
             delay(250)
-        } while (left > 0)
+        }
+        if (waiting) buzz(context)
     }
-    BackHandler(open != null) { open = null }
+    fun startRest() {
+        restTotal = Store.data.rest
+        restUntil = SystemClock.elapsedRealtime() + restTotal * 1000L
+    }
+    val rest = Rest(
+        left, restTotal, ::startRest,
+        add = { seconds ->
+            restUntil += seconds * 1000L
+            restTotal = maxOf(restTotal, left + seconds)
+        },
+        skip = { restUntil = 0L },
+    )
+    val playing = training && items.isNotEmpty()
+    BackHandler(library || playing || summary != null || open != null) {
+        when {
+            open != null -> open = null
+            summary != null -> summary = null
+            playing -> setTraining(false)
+            else -> library = false
+        }
+    }
+    // Emptying the plan ends the workout, so the tabs come back.
+    LaunchedEffect(training, items.isEmpty()) { if (training && items.isEmpty()) setTraining(false) }
+
+    val page = when {
+        open != null -> "learn $open"
+        summary != null -> "summary"
+        playing -> "live"
+        library -> "library"
+        else -> "today"
+    }
+    val tabs: @Composable () -> Unit = {
+        Row(Modifier.clip(RoundedCornerShape(50)).background(Card).padding(4.dp)) {
+            listOf("Today's workout" to false, "All exercises" to true).forEach { (name, isLibrary) ->
+                val on = library == isLibrary
+                Text(
+                    name,
+                    Modifier.weight(1f).bounceClick { library = isLibrary }.clip(RoundedCornerShape(50))
+                        .background(if (on) Lime else Card).padding(vertical = 12.dp),
+                    color = if (on) Bg else Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
-        if (left > 0) Panel(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        // The live workout shows the rest clock itself.
+        if (left > 0 && page != "live") Panel(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Label("Rest")
                     Text("%d:%02d".format(left / 60, left % 60), fontSize = 34.sp, fontWeight = FontWeight.Black, color = Lime)
                 }
-                TextButton({ restUntil = 0L }) { Text("Skip") }
+                TextButton(rest.skip) { Text("Skip") }
             }
-            Bar(left / REST_SECONDS.toFloat())
+            Bar(left / restTotal.coerceAtLeast(1).toFloat())
         }
         AnimatedContent(
-            open,
+            page,
             Modifier.weight(1f),
             transitionSpec = {
-                val way = if (targetState != null) 1 else -1
+                val depth = listOf("today", "library", "live", "summary")
+                fun level(p: String) = depth.indexOf(p).let { if (it < 0) depth.size else it }
+                val way = if (level(targetState) >= level(initialState)) 1 else -1
                 (slideInHorizontally(tween(260)) { way * it / 3 } + fadeIn(tween(260))) togetherWith
                     (slideOutHorizontally(tween(180)) { -way * it / 3 } + fadeOut(tween(120)))
             },
             label = "train",
-        ) { name ->
-            val exercise = all.firstOrNull { it.name == name }
-            if (exercise == null) ExerciseList(all, listState, picked, { picked = it }) { open = it }
-            else ExerciseDetail(exercise, { open = null }) { restUntil = SystemClock.elapsedRealtime() + REST_SECONDS * 1000L }
+        ) { shown ->
+            when (shown) {
+                "today" -> TodayPlan(
+                    day, all, planState, tabs, { open = it.name },
+                    start = {
+                        // Coming back to the same workout keeps its clock.
+                        val fresh = items.all { d.setsOn(day, it.exercise).isEmpty() } || startDay() != day
+                        if (fresh) Store.update { it.copy(started = System.currentTimeMillis()) }
+                        live.at = d.nextUnfinished(day, items, 0) ?: 0
+                        live.drafts.clear()
+                        setTraining(true)
+                    },
+                    summary = { summary = day },
+                )
+                "library" -> ExerciseList(all, listState, picked, tabs, { picked = it }) { open = it }
+                "live" -> if (items.isNotEmpty()) Player(
+                    day, all, items, live, rest, { open = it.name },
+                    finish = { summary = day; setTraining(false) }, close = { setTraining(false) },
+                )
+                "summary" -> Summary(summary ?: day, all) { summary = null }
+                else -> all.firstOrNull { "learn ${it.name}" == shown }?.let { e ->
+                    ExerciseDetail(e, all, { open = null }, ::startRest)
+                }
+            }
         }
     }
 }
@@ -131,31 +209,13 @@ private fun ExerciseList(
     all: List<Exercise>,
     state: androidx.compose.foundation.lazy.LazyListState,
     picked: String?,
+    tabs: @Composable () -> Unit,
     pick: (String) -> Unit,
     open: (String) -> Unit,
 ) {
     val d = Store.data
     val day = today()
-    val chosen = d.workouts[day].orEmpty()
-    val planned = groups.filter { it in chosen }
-
-    fun lastTrained(group: String) = d.workouts.filter { it.key < day && group in it.value }.keys.maxOrNull()
-    // Nothing picked today: suggest the group that has waited longest (never logged comes first).
-    val suggested = groups.minBy { lastTrained(it).orEmpty() }
-    val shown = picked ?: planned.firstOrNull() ?: suggested
-
-    val headline = when {
-        planned.isNotEmpty() -> "Today: ${planned.joinToString(" + ")}"
-        "Rest" in chosen -> "Rest day 😌"
-        else -> "Train $suggested today"
-    }
-    val reason = when {
-        planned.isNotEmpty() -> "You picked this on Home. Tap an exercise to learn it."
-        "Rest" in chosen -> "Muscles grow while you rest. You can still look around."
-        else -> lastTrained(suggested)?.let {
-            "You last trained it ${ChronoUnit.DAYS.between(LocalDate.parse(it), LocalDate.parse(day))} days ago."
-        } ?: "You have not logged it yet."
-    }
+    val shown = picked ?: muscleGroups.firstOrNull { it in d.training(day) } ?: muscleGroups[0]
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -163,24 +223,14 @@ private fun ExerciseList(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item { tabs() }
         item {
-            Label("Train")
-            Title(headline)
-            Text(reason, color = Muted, fontSize = 13.sp)
+            Title("Learn any exercise")
+            Text("Tap one to see how it is done and which muscles work.", color = Muted, fontSize = 13.sp)
         }
         item {
             Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-                groups.forEach { group ->
-                    val on = group == shown
-                    val star = group in planned || (planned.isEmpty() && "Rest" !in chosen && group == suggested)
-                    Text(
-                        if (star) "★ $group" else group,
-                        Modifier.bounceClick { pick(group) }.clip(RoundedCornerShape(50))
-                            .background(if (on) workout(group).color else CardHigh)
-                            .padding(horizontal = 16.dp, vertical = 11.dp),
-                        color = if (on) Bg else Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                    )
-                }
+                muscleGroups.forEach { Pill(it, it == shown, color = workout(it).color) { pick(it) } }
             }
         }
         items(all.filter { it.group == shown }, key = { it.name }) { e ->
@@ -198,7 +248,7 @@ private fun ExerciseList(
                     Text(
                         when {
                             todays > 0 -> "✓ $todays sets today"
-                            sets.isNotEmpty() -> "Best ${sets.maxOf { it.kg }} kg"
+                            sets.isNotEmpty() -> "Best ${best(sets)?.text(e)}"
                             else -> "Learn it ↗"
                         },
                         color = Lime, fontSize = 12.sp,
@@ -210,7 +260,7 @@ private fun ExerciseList(
 }
 
 @Composable
-private fun ExerciseDetail(e: Exercise, back: () -> Unit, startRest: () -> Unit) {
+private fun ExerciseDetail(e: Exercise, all: List<Exercise>, back: () -> Unit, startRest: () -> Unit) {
     val context = LocalContext.current
     var playing by remember { mutableStateOf(true) }
     var slow by remember { mutableStateOf(false) }
@@ -241,7 +291,7 @@ private fun ExerciseDetail(e: Exercise, back: () -> Unit, startRest: () -> Unit)
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        TextButton(back) { Text("← ${e.group}") }
+        TextButton(back) { Text("← Back") }
         Title(e.name)
         Box(
             Modifier.fillMaxWidth().aspectRatio(1f)
@@ -287,16 +337,7 @@ private fun ExerciseDetail(e: Exercise, back: () -> Unit, startRest: () -> Unit)
         Panel {
             Label("Muscles · estimated effort")
             val map = remember(e) { standing(e) }
-            // Held at the top of the movement, so the colours are at their strongest.
-            val still = remember { mutableFloatStateOf(0.4f) }
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-                listOf("Front" to 0f, "Back" to 180f).forEach { (side, degrees) ->
-                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Figure(map, still, Modifier.fillMaxWidth().aspectRatio(0.66f), maxPixels = 520, crop = true) { degrees }
-                        Text(side, color = Muted, fontSize = 12.sp)
-                    }
-                }
-            }
+            MuscleMap(map, Modifier.fillMaxWidth())
             MuscleGroup(e, "Main work", e.muscles, Lime)
             if (e.helpers.isNotEmpty()) MuscleGroup(e, "Helping a little", e.helpers, Helper)
             Text(
@@ -321,11 +362,18 @@ private fun ExerciseDetail(e: Exercise, back: () -> Unit, startRest: () -> Unit)
         Panel {
             Label("Your sets")
             Text(
-                sets.lastOrNull()?.let { "Last: ${it.kg} kg × ${it.reps}  ·  Best: ${sets.maxOf { s -> s.kg }} kg" }
-                    ?: "No sets yet. Start light and learn the movement.",
+                best(sets)?.let { "Best: ${it.text(e)}" + it.parts()?.let { p -> "\n$p" }.orEmpty() } ?: "No sets yet. Start light and learn the movement.",
                 color = Muted, fontSize = 13.sp,
             )
-            todays.forEachIndexed { i, s -> Text("✓ Set ${i + 1}   ${s.kg} kg × ${s.reps}", color = Lime) }
+            sets.groupBy { it.date }.toSortedMap(compareByDescending { it }).entries.take(6).forEach { (date, list) ->
+                Column {
+                    Text(
+                        if (date == day) "Today" else LocalDate.parse(date).format(DateTimeFormatter.ofPattern("EEE, d MMM")),
+                        color = if (date == day) Lime else Muted, fontSize = 12.sp,
+                    )
+                    Text(list.joinToString("   ·   ") { it.text(e) }, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
+            }
             PillButton("+ Log a set", Modifier.fillMaxWidth()) { logging = true }
             if (todays.isNotEmpty()) TextButton({
                 val remove = todays.last()
@@ -335,23 +383,12 @@ private fun ExerciseDetail(e: Exercise, back: () -> Unit, startRest: () -> Unit)
         PillButton("▶ Watch a real video", Modifier.fillMaxWidth(), filled = false) { searchVideo(context, e.name) }
     }
 
-    if (logging) {
-        val last = sets.lastOrNull()
-        FormDialog(
-            e.name,
-            listOf("Weight (kg), 0 for body weight", "Reps (or seconds)"),
-            initial = listOf(last?.kg?.toString() ?: "0", last?.reps?.toString() ?: "10"),
-            numeric = listOf(true, true),
-            onDismiss = { logging = false },
-        ) { (kgText, repsText) ->
-            val kg = kgText.toFloatOrNull()
-            val reps = repsText.toIntOrNull()
-            if (kg != null && kg >= 0 && reps != null && reps > 0) {
-                logSet(day, e, kg, reps)
-                startRest()
-                logging = false
-            }
-        }
+    if (logging) SetSheet(
+        e, "set ${todays.size + 1}", Store.data.nextLoad(day, e), todays.lastOrNull()?.reps ?: usualReps(e), close = { logging = false },
+    ) { load, reps ->
+        val set = SetLog(day, e.name, load.kg, reps, load.left, load.right, load.bar, System.currentTimeMillis())
+        Store.update { it.withSet(set, e, all) }
+        startRest()
     }
 }
 

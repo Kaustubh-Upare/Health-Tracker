@@ -161,7 +161,7 @@ ING = {
     'jamun': ('Jambhul', 'jamun', 'Fruit', 'E031', []),
     'cane': ('Sugarcane juice', 'usacha ras', 'Drink', 'I002', [['glass', 250]]),
     # bought
-    'bread': ('Bread, white', 'double roti', 'Bread', (UK, 236, 8.7, 48.7, 2.1), [['slice', 28]]),
+    'bread': ('Bread, white', '', 'Bread', (UK, 236, 8.7, 48.7, 2.1), [['slice', 28]]),
     'bbread': ('Bread, brown', '', 'Bread', (UK, 207, 7.9, 42.1, 2.0), [['slice', 28]]),
     'biscuit': ('Digestive biscuit', '', 'Snack', (UK, 463, 6.2, 65.6, 21.3), [['piece', 15]]),
 }
